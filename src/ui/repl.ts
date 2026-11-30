@@ -117,7 +117,7 @@ export class Repl {
             stdout.write(`\n${cyan('●')} ${toolLabel(ev.name, ev.input)}\n`);
             break;
           case 'tool-result':
-            stdout.write(dim(toolPreview(ev.output).replace(/^/gm, '  ⎿ ')) + '\n');
+            stdout.write(dim(toolPreview(ev.output).replace(/^/gm, '  ')) + '\n');
             break;
           case 'turn-finish':
             stdout.write(`\n${dim(`${formatTiming(ev)} · ${formatUsage(ev.usage)} · context ${formatTokens(agent.contextTokens)}/${formatTokens(agent.contextLimit)} · ${formatClock()}`)}\n`);

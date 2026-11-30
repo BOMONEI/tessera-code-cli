@@ -78,7 +78,7 @@ describe('transcript viewport', () => {
     const one = buildTranscript(items, { width: 60, showThinking: true, isExpanded: (i) => i.id === 1 });
     const onePlain = one.lines.map((l) => stripAnsi(l));
     expect(onePlain).toContain('● $ seq 1 40 (click to fold)');
-    expect(onePlain).toContain('  ⎿ 40');
+    expect(onePlain).toContain('  40'); // the result indents two spaces, no marker
     expect(onePlain.some((l) => l.includes('step two'))).toBe(false); // the thinking stays folded
     expect(one.lines.length).toBeGreaterThan(folded.lines.length);
   });

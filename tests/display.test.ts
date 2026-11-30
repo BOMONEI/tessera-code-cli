@@ -168,9 +168,9 @@ describe('UsageBar', () => {
     const { renderToString } = await import('ink');
     const run = strip(renderToString(createElement(HistoryView, { item: { id: 3, kind: 'tool', label: 'bash(npm test)', running: true, rev: 1 }, width: 80 })));
     expect(run).toContain('bash(npm test)');
-    expect(run).not.toContain('⎿'); // no result while it is running
+    expect(run.trimEnd()).not.toMatch(/bash\(npm test\)\n +\S/); // no result while it is running
     const done = strip(renderToString(createElement(HistoryView, { item: { id: 4, kind: 'tool', label: 'bash(npm test)', output: 'ok', isError: false }, width: 80 })));
-    expect(done).toContain('⎿ ok');
+    expect(done).toContain('\n  ok');
   });
 });
 

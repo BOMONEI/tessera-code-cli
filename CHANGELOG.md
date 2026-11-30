@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.36 — 2026-11-27
+
+### Changed
+- Tool results (bash, read, edit, …) indent two spaces instead of the `⎿` marker, in the TUI and in `--repl`.
+
 ## 0.7.35 — 2026-11-27
 
 ### Fixed

@@ -157,7 +157,7 @@ export function HistoryView({
             {more || item.fullLabel ? foldHint : null}
             {item.fullLabel && !more && !expanded ? <Text dimColor italic> ({expandHint})</Text> : null}
           </Text>
-          {shown ? <Text dimColor>{shown.replace(/^/gm, '  ⎿ ')}</Text> : null}
+          {shown ? <Text dimColor>{shown.replace(/^/gm, '  ')}</Text> : null}
           {more && !expanded ? <Text dimColor italic>    ({expandHint})</Text> : null}
         </Box>
       );
