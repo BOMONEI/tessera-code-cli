@@ -1,7 +1,7 @@
 import { streamText, isStepCount, type ModelMessage, type ToolSet, type LanguageModelUsage } from 'ai';
 import { createModel, costOf } from '../providers/index.js';
+import { retrySameModel, isTransportError } from '../providers/net.js';
 import type { ModelInfo } from '../providers/catalog.js';
-import { withFallback, type FallbackState } from '../providers/fallback.js';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { recordSpend } from '../cost/ledger.js';
 import { OPENCODE_GO, splitModelId } from '../providers/registry.js';
@@ -25,7 +25,6 @@ export type AgentEvent =
    */
   | { type: 'turn-finish'; usage: Usage; finishReason: string; elapsedMs: number; firstOutputMs?: number; outputMs?: number; discarded?: boolean; readsAfterCompaction?: number; stopNote?: string }
   | { type: 'compacted'; before: number; summary: string }
-  | { type: 'fallback'; from: string; to: string; reason: string }
   | { type: 'info'; text: string }
   /** A message the user sent mid-turn was handed to the model. */
   | { type: 'interjection'; text: string }
@@ -52,7 +51,6 @@ export interface AgentOptions {
   /** With thinking on: skip it for turns whose prompt does not need it (effort.ts). */
   thinkingAuto?: boolean;
   /** Models to retry on when the main model is silent too long (non-ZDR entries are ignored). */
-  fallback?: { models: ModelInfo[]; firstTokenTimeoutMs: number; stickyMs: number };
   /** Context window cap: history is compacted automatically before a request would exceed it. */
   contextLimit: number;
   /** Current heads of recently edited files; after a compaction they are re-injected (claude-code restores them). */
@@ -233,23 +231,13 @@ function isContextOverflow(e: unknown): boolean {
 }
 
 /** Transport-level failure (network drop, socket, timeout) rather than an HTTP response with a body. */
-function isTransportError(e: unknown): boolean {
-  const err = e as { statusCode?: number; responseBody?: string; message?: string };
-  if (err?.statusCode || err?.responseBody) return false; // a real HTTP answer: report it, do not retry
-  return !err?.message || /network|socket|ECONN|timeout|terminated|fetch failed/i.test(err.message);
-}
-
 /**
- * The free prune pass (clearing old tool results, no model call) runs from this share of the limit: the history
- * hovers under the cap instead of only being cut at it, so requests read less — the summary still happens only
- * at the limit itself, and only when the free pass was not enough.
+ * Codex-style auto-compaction: the summarize-and-restart runs at this share of the context limit, and the hard
+ * ceiling is the limit itself (95% of the model window). There is no steady micro-prune — when the context fills,
+ * the older part is summarized in one pass and the turn restarts on a small history. Clearing old tool results is
+ * used only on the overflow safety net (a provider 400), where it can free the window without a model call.
  */
-const PRUNE_AT_FRACTION = 0.8;
-
-/** Rewriting the history's front throws away the whole prompt cache (a full re-read at the input price), so the
- *  free pass waits until the old results it would clear are worth at least this many tokens — unless the context
- *  has reached the limit itself, where a clear beats the summarizer no matter how small. */
-const PRUNE_MIN_SAVED = 20_000;
+const COMPACT_AT_FRACTION = 0.9;
 
 export class Agent {
   messages: ModelMessage[];
@@ -271,7 +259,6 @@ export class Agent {
   thinkingAuto: boolean;
   /** The running (or last) turn's reasoning level: in auto, what was picked for it. */
   turnLevel?: AutoLevel;
-  private fallbackState: FallbackState = { start: 0, until: 0 };
   /** Progress of a running compaction (manual, before a turn or between steps), for the UI. */
   onCompactProgress?: (p: CompactProgress) => void;
   /** Incremented whenever history is replaced rather than appended to (compaction, clear). */
@@ -309,35 +296,16 @@ export class Agent {
     this.models.clear();
   }
 
-  /** Forget a sticky fallback, e.g. after the user picks a model explicitly. */
-  resetFallback(): void {
-    this.fallbackState = { start: 0, until: 0 };
-  }
-
-  /** Fallback models actually used after the main one (ZDR only, main model excluded). */
-  private fallbackChain(): ModelInfo[] {
-    // The fallback chain is OpenCode Go's: a model the user picked from another provider is not swapped silently.
-    if (this.model.provider) return [];
-    return (this.opts.fallback?.models ?? []).filter((m) => m.id !== this.model.id);
-  }
-
-  /** Main model wrapped with the ZDR fallback chain; reports which model served and any switch. */
-  private languageModel(onServed: (m: ModelInfo) => void, onFallback: (e: { from: string; to: string; reason: string }) => void, needsImages = false) {
-    const mk = (info: ModelInfo) => {
-      const key = `${info.id}:${info.format}:${this.opts.sessionId}`;
-      let model = this.models.get(key);
-      if (!model) this.models.set(key, (model = createModel(info, { apiKey: this.opts.apiKey, sessionId: this.opts.sessionId }) as LanguageModelV4));
-      return { info, model };
-    };
-    const fb = this.opts.fallback;
-    // A conversation with images only falls back to models that can read them.
-    const extra = this.fallbackChain().filter((m) => !needsImages || m.images);
-    return withFallback([mk(this.model), ...extra.map(mk)], {
-      firstTokenTimeoutMs: fb?.firstTokenTimeoutMs ?? Number.POSITIVE_INFINITY,
-      stickyMs: fb?.stickyMs ?? 0,
-      onServed,
-      onFallback,
-    }, this.fallbackState);
+  /** The selected model's cached client — every request goes to it, and only to it. A stream that dies before
+   *  the first byte is retried on the same model (never another); an application error surfaces as-is. */
+  private languageModel(): LanguageModelV4 {
+    const key = `${this.model.id}:${this.model.format}:${this.opts.sessionId}`;
+    let model = this.models.get(key);
+    if (!model) {
+      const base = createModel(this.model, { apiKey: this.opts.apiKey, sessionId: this.opts.sessionId }) as LanguageModelV4;
+      this.models.set(key, (model = retrySameModel(base)));
+    }
+    return model;
   }
 
   private spend(cost: number): void {
@@ -383,7 +351,6 @@ export class Agent {
     this.opts.sessionId = id;
     this.interjections = [];
     this.replaceHistory(messages);
-    this.resetFallback();
     for (const k of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cost'] as const) this.total[k] = total?.[k] ?? 0;
   }
 
@@ -415,20 +382,20 @@ export class Agent {
     for (const k of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cost'] as const) target[k] += u[k];
   }
 
-  /** Effective cap: the configured limit, or 80% of the smallest window in the fallback chain if that is lower. */
+  /** Effective cap (the hard ceiling): the configured limit, or 95% of the model's own window if that is lower.
+   *  Auto-compaction is triggered at COMPACT_AT_FRACTION of this (the Codex 90%/95% pair). */
   get contextLimit(): number {
-    const chain = [this.model, ...this.fallbackChain()];
-    const windows = chain.map((m) => m.context).filter((c) => c > 0);
-    return Math.min(this.opts.contextLimit, ...windows.map((c) => Math.floor(c * 0.8)));
+    const c = this.model.context;
+    return c > 0 ? Math.min(this.opts.contextLimit, Math.floor(c * 0.95)) : this.opts.contextLimit;
   }
 
   /**
-   * Where a turn must compact mid-task: 90% of the smallest window in the fallback chain. Between contextLimit and
-   * this, a running turn keeps going and compacts once it has finished.
+   * Where a long tool loop must compact mid-task rather than waiting for the turn to end: COMPACT_AT_FRACTION of
+   * the model's own window, never above the limit itself.
    */
   get hardContextLimit(): number {
-    const windows = [this.model, ...this.fallbackChain()].map((m) => m.context).filter((c) => c > 0);
-    return windows.length ? Math.max(this.contextLimit, Math.floor(Math.min(...windows) * 0.9)) : this.contextLimit;
+    const c = this.model.context;
+    return c > 0 ? Math.min(this.contextLimit, Math.floor(c * COMPACT_AT_FRACTION)) : this.contextLimit;
   }
 
   /** Replaces history with a model-written summary of the older part; a recent tail (kept verbatim) and the
@@ -476,24 +443,16 @@ export class Agent {
       return;
     }
     const incoming = (typeof input === 'string' ? textTokens(input) : estimateTokens(input)) + images.length * IMAGE_TOKENS;
-    if (this.messages.length && this.contextTokens + incoming >= this.contextLimit * PRUNE_AT_FRACTION) {
+    if (this.messages.length && this.contextTokens + incoming >= this.contextLimit * COMPACT_AT_FRACTION) {
+      // Codex-style: at 90% of the limit, summarize the older part in one pass and restart on the small history.
+      // No micro-prune here: the prefix stays byte-identical between compactions, so the prompt cache holds.
       const before = this.contextTokens;
-      // The free pass first (claude-code's microcompact): clear old tool results — often enough without a summary.
-      // It starts at 80% of the limit (PRUNE_AT_FRACTION); the clear itself is batched to spare the prompt
-      // cache (PRUNE_MIN_SAVED), so the prefix changes a few times per session, not every turn.
-      const pruned = pruneToolResults(this.messages);
-      if (pruned && (pruned.saved >= PRUNE_MIN_SAVED || this.contextTokens + incoming >= this.contextLimit)) {
-        this.replaceHistory(pruned.messages);
-        this.contextTokens = estimateTokens(pruned.messages);
-        yield { type: 'info', text: 'older tool results cleared to save context' };
-      }
-      if (this.contextTokens + incoming >= this.contextLimit) {
-        try {
-          const summary = await this.compact(undefined, signal);
-          this.compactionSample.compactions++;          yield { type: 'compacted', before, summary };
-        } catch (e) {
-          yield { type: 'error', message: `Auto-compaction failed: ${errorMessage(e)}` };
-        }
+      try {
+        const summary = await this.compact(undefined, signal);
+        this.compactionSample.compactions++;
+        yield { type: 'compacted', before, summary };
+      } catch (e) {
+        yield { type: 'error', message: `Auto-compaction failed: ${errorMessage(e)}` };
       }
     }
     // Picked on the prompt as typed (before hook context); a resent history (no prompt) thinks at the level.
@@ -529,7 +488,6 @@ export class Agent {
     let completed: ModelMessage[] = [];
 
     let compactionFailed = false;
-    let served = this.model;
     const notices: AgentEvent[] = [];
     // Read-only tools start as soon as their call has streamed in, instead of after the model finished its whole
     // response (the SDK runs tools only then). Off when hooks are configured: a call the SDK ends up not running
@@ -557,6 +515,16 @@ export class Agent {
     // provider, not our estimate, is the authority on when the window is full.
     const compactAfterOverflow = async (): Promise<boolean> => {
       try {
+        // The provider said the window is full: first try the free pass (clear old tool results, no model call) —
+        // if it brings the history under the limit, restart on that instead of paying for a summary.
+        const cleared = pruneToolResults(completed.length ? [...history, ...completed] : history);
+        if (cleared && estimateMessagesTokens(cleared.messages) < this.contextLimit) {
+          completed = [];
+          this.replaceHistory(cleared.messages);
+          history = cleared.messages;
+          notices.push({ type: 'info', text: 'older tool results cleared to fit the window' });
+          return true;
+        }
         const attempted = completed.length ? [...history, ...completed] : history;
         const [toCompress, tail] = splitForCompaction(attempted);
         const r = await summarize({
@@ -588,11 +556,7 @@ export class Agent {
       this.stepAbort = attempt;
       const attempted = (stepsSoFar || afterInterrupt) && completed.length ? [...history, ...completed] : history;
       const result = streamText({
-        model: this.languageModel(
-          (m) => (served = m),
-          (e) => notices.push({ type: 'fallback', ...e }),
-          hasImages(attempted),
-        ),
+        model: this.languageModel(),
         system: this.system,
         // Images from earlier turns are replaced by a note when the current model cannot read them.
         messages: this.model.images ? attempted : withoutImages(attempted),
@@ -602,7 +566,7 @@ export class Agent {
         // Mapped to reasoning_effort / thinking budgets per provider; non-reasoning models get no parameter. The level is
         // always explicit: leaving it to the provider default answered noticeably later on OpenCode Go.
         reasoning: this.model.reasoning ? this.turnLevel : undefined,
-        maxRetries: 0, // the fallback chain and the turn-level stream retry (below) are the retry policy
+        maxRetries: 0, // the turn-level stream retry (below) is the retry policy: same model, never another
         abortSignal: signal ? AbortSignal.any([signal, attempt.signal]) : attempt.signal,
         onError: () => {}, // surfaced through the 'error' stream part instead
         onStepEnd: (step) => {
@@ -632,37 +596,28 @@ export class Agent {
             }
           }
           // Over contextLimit the turn goes on (it compacts after finishing); only the model's real window forces it now.
-          if (last && estimate >= this.hardContextLimit && !compactionFailed) {
+          if (last && !signal?.aborted && estimate >= this.hardContextLimit && !compactionFailed) {
             try {
-              // The free pass first (claude-code's microcompact); when the context still does not fit, summarize
-              // the older part and keep a verbatim tail.
-              let rebuilt = messages;
-              const pruned = pruneToolResults(messages);
-              if (pruned) {
-                messages = pruned.messages;
-                rebuilt = pruned.messages;
-                notices.push({ type: 'info', text: 'older tool results cleared to save context' });
-              }
-              if (!pruned || estimateMessagesTokens(messages) >= this.hardContextLimit) {
-                const [toCompress, tail] = splitForCompaction(messages);
-                const r = await summarize({
-                  model: this.model,
-                  apiKey: this.opts.apiKey,
-                  sessionId: this.opts.sessionId,
-                  messages: toCompress.length ? toCompress : messages,
-                  abortSignal: signal,
-                  onProgress: this.onCompactProgress,
-                });
-                const u = toUsage(this.model, { inputTokens: r.inputTokens, outputTokens: r.outputTokens } as LanguageModelUsage);
-                this.addUsage(turn, u);
-                this.addUsage(this.total, u);
-                this.spend(u.cost);
-                rebuilt = toCompress.length
-                  ? [...compactedHistory(r.summary), ...tail]
-                  : [...compactedHistory(r.summary), { role: 'user', content: CONTINUE_AFTER_COMPACTION }];
-                notices.push({ type: 'compacted', before: estimate, summary: r.summary });
-                this.compactionSample.compactions++;
-              }
+              // Over the model window mid-task: summarize the older part and keep a verbatim tail (Codex-style —
+              // one decisive pass, no incremental clearing).
+              const [toCompress, tail] = splitForCompaction(messages);
+              const r = await summarize({
+                model: this.model,
+                apiKey: this.opts.apiKey,
+                sessionId: this.opts.sessionId,
+                messages: toCompress.length ? toCompress : messages,
+                abortSignal: signal,
+                onProgress: this.onCompactProgress,
+              });
+              const u = toUsage(this.model, { inputTokens: r.inputTokens, outputTokens: r.outputTokens } as LanguageModelUsage);
+              this.addUsage(turn, u);
+              this.addUsage(this.total, u);
+              this.spend(u.cost);
+              const rebuilt: ModelMessage[] = toCompress.length
+                ? [...compactedHistory(r.summary), ...tail]
+                : [...compactedHistory(r.summary), { role: 'user', content: CONTINUE_AFTER_COMPACTION }];
+              notices.push({ type: 'compacted', before: estimate, summary: r.summary });
+              this.compactionSample.compactions++;
               history = rebuilt;
               completed = [];
               this.replaceHistory(history);
@@ -767,11 +722,11 @@ export class Agent {
               stepsSoFar++;
               if (stepOutputAt !== undefined) outputMs += performance.now() - stepOutputAt;
               stepOutputAt = undefined;
-              const u = toUsage(served, part.usage);
+              const u = toUsage(this.model, part.usage);
               this.contextTokens = u.inputTokens + u.outputTokens;
               this.addUsage(turn, u);
               this.addUsage(this.total, u);
-              this.spendOn(served.id, u.cost);
+              this.spendOn(this.model.id, u.cost);
               yield { type: 'step-finish', usage: u };
               break;
             }
@@ -900,24 +855,16 @@ export class Agent {
     if (finished && !failed) {
       // Completed normally (an interrupt arriving after the final step does not discard the answer).
       this.messages = [...history, ...completed];
-      // The context outgrew the limit during this turn: compact now, while the user reads the answer, instead of
-      // making the next prompt wait for it.
+      // The context outgrew the limit during this turn: summarize now, while the user reads the answer, instead
+      // of making the next prompt wait for it (the limit is the hard ceiling).
       if (this.contextTokens >= this.contextLimit && !signal?.aborted) {
         const before = this.contextTokens;
-        const pruned = pruneToolResults(this.messages);
-        if (pruned) {
-          this.replaceHistory(pruned.messages);
-          this.contextTokens = estimateTokens(pruned.messages);
-          yield { type: 'info', text: 'older tool results cleared to save context' };
-        }
-        if (this.contextTokens >= this.contextLimit) {
-          try {
-            const summary = await this.compact(undefined, signal);
-            this.compactionSample.compactions++;
-            yield { type: 'compacted', before, summary };
-          } catch (e) {
-            if (!signal?.aborted) yield { type: 'error', message: `Auto-compaction failed: ${errorMessage(e)}` };
-          }
+        try {
+          const summary = await this.compact(undefined, signal);
+          this.compactionSample.compactions++;
+          yield { type: 'compacted', before, summary };
+        } catch (e) {
+          if (!signal?.aborted) yield { type: 'error', message: `Auto-compaction failed: ${errorMessage(e)}` };
         }
       }
       await this.opts.afterTurn?.();

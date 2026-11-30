@@ -122,7 +122,7 @@ behavior (the conversation printed into the terminal's scrollback, `ctrl+o` to e
 \* `shift+enter` needs a terminal with the kitty keyboard protocol (kitty, Ghostty, WezTerm, recent iTerm2).
 The terminal cursor follows the caret, so Korean/Japanese/Chinese IME composition shows in place. After a terminal
 resize the history is redrawn at the new width. Images (PNG/JPEG/GIF/WebP, up to 10 MB) need a model that accepts them;
-the default model and both fallbacks do.
+the default model does.
 A desktop notification (OSC 9 + bell) fires when a turn took longer than `notifyAfterSeconds` (default 20, `0` = off).
 
 Slash commands:
@@ -219,8 +219,8 @@ provider name tessera does not know (`lm-studio` for `lmstudio`) is ignored with
 code under their own terms, so their models are marked **non-ZDR**: a warning when one is picked or used at startup,
 and `non-ZDR` in red on the bottom bar. `"zdr": true` declares a ZDR agreement on your account (for OpenRouter it also
 makes every request ask for ZDR endpoints only); local servers count as ZDR. Keys and addresses are read from your own
-config only, never from a project's `.tessera/settings.json`. The OpenCode Go fallback chain applies to Go models
-only, and the 5h gauge counts Go spend only.
+config only, never from a project's `.tessera/settings.json`. Every request goes to the chosen model (no
+fallback), and the 5h gauge counts Go spend only.
 
 ## Skills
 
@@ -352,7 +352,6 @@ All settings, in `~/.tessera-code/config.json` (global) and `.tessera/settings.j
   "thinkingLevel": "medium",
   "permissionMode": "default",
   "notifyAfterSeconds": 20,
-  "fallback": { "models": ["glm-5.3-flash", "qwen3.8-flash"], "firstTokenTimeoutMs": 0, "stickyMs": 300000 },
   "maxSteps": 50,
   "contextLimit": 350000,
   "allow": ["bash(npm test *)", "edit"],
@@ -383,7 +382,7 @@ lists each server with its tools or error.
 
 Project-level `hooks`, `mcpServers`, `allow` and `permissionMode` run code or widen permissions, so they are ignored until you trust the project (asked once per change of those settings; never in `-p` mode). "Always allow" answers are stored per project under `~/.tessera-code/projects/`, not in the repo.
 
-`contextLimit` (default 350k tokens) caps the context. A turn that outgrows it is not cut short: it finishes, and the history is summarized right after it (the progress shows under the answer), so the next prompt starts small. Only when a single turn nears the model's real window (90%) does it compact between tool steps. A prompt that would itself cross the limit compacts first. `/context` shows usage against the limit, `/compact [focus]` compacts on demand.
+`contextLimit` (default 350k tokens) caps the context, Codex-style: at **90% of the limit** the older history is summarized in one pass and the session restarts on the small summary (a long tool loop compacts between steps the same way), and the limit itself is the hard ceiling (95% of the model's window). There is no incremental clearing in between, so the prompt cache holds between compactions. A prompt that would cross the limit compacts first; a provider 400 tries a free clear of old tool results before paying for a summary. `/context` shows usage against the limit, `/compact [focus]` compacts on demand.
 
 Hooks receive a JSON payload on stdin. Exit `0` continues (stdout becomes context for `UserPromptSubmit`), exit `2` blocks with stderr as the reason.
 
@@ -461,24 +460,10 @@ or contain code or images `medium`; design, performance, security, refactoring, 
 during a turn, its level (`auto: medium` / `auto: fast`). On Anthropic models switching thinking on or off between
 turns invalidates the cached conversation (not the system prompt and tools), so that turn's input costs more.
 
-## Fallback
+## Retries (no model fallback)
 
-When a request fails with an error before any output — an HTTP error status (4xx/5xx: rate limit, overload, bad
-request…), a network failure, or a provider error at the start of the stream — the same request is retried on the next
-model in `fallback.models`. 401/403 are not retried (every model uses the same API key). Once output has started the
-request stays on that model. After a switch, the fallback model is used for `stickyMs` (5 min) before the main model is
-retried. Slow responses are waited for; set `firstTokenTimeoutMs` (e.g. 30000) to also switch when a model stays silent
-that long (the last model in the chain is never timed out). Only zero-data-retention models are accepted (others are ignored with a
-warning); the allowlist lives in `src/providers/catalog.ts` and mirrors the OpenCode Go privacy table.
-
-Default chain (OpenCode Go, Go plan, checked 2026-10-13):
-
-| Model | $/1M in · out · cached | Go monthly limit | Est. requests / 5h | ZDR |
-|---|---|---|---|---|
-| mimo-v2.6-flash (main) | 0.14 · 0.28 · 0.0028 | $60 | 30,100 | yes |
-| glm-5.3-flash (fallback 1) | 0.15 · 0.50 · 0.03 | $60 | 6,320 | yes |
-| qwen3.8-flash (fallback 2) | 0.15 · 0.47 · 0.016 | $30 | 5,400 | yes |
-
-Go limits are per model, so fallback traffic draws on the fallback model's own allowance, not the main model's.
-Both fallbacks run on upstreams independent of MiMo. qwen3.8-flash uses the Anthropic messages format; the
-wrapper converts the shared history automatically.
+Every request goes to the one model you chose, and only to it — nothing is ever moved to another model. What is
+retried is the transport: a stream that dies before its first byte (a connection drop, or a hang the fetch timeout
+kills) is re-requested on the same model once. An application error (an HTTP status, a provider 400) is reported
+as-is instead, and once output has started the stream is never re-run. A `fallback` key left in an older
+`config.json` is simply ignored.

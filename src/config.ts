@@ -12,9 +12,6 @@ import type { PermissionMode } from './permissions.js';
 export const HOME_DIR = process.env.TESSERA_HOME ?? join(homedir(), '.tessera-code');
 export const BASE_URL = process.env.TESSERA_BASE_URL ?? 'https://opencode.ai/zen/go/v1';
 export const DEFAULT_MODEL = 'mimo-v2.6-flash';
-// ZDR fallbacks on upstreams independent of MiMo, so a stalled MiMo backend does not stall the fallback too.
-// See README "Fallback".
-export const DEFAULT_FALLBACK = ['glm-5.3-flash', 'qwen3.8-flash'];
 
 /** A signed-in AI Chat account (src/account.ts): the identity that carries settings between machines. */
 export interface AccountState {
@@ -36,7 +33,7 @@ export interface Config {
   /** Upper bound on agent steps (LLM calls) per user turn. */
   maxSteps: number;
   /** Context cap in tokens; history is compacted automatically (before or during a turn) to stay under it.
-   *  Also capped at 80% of the smallest model window in the fallback chain. */
+   *  Also capped at 80% of the model's own window. */
   contextLimit: number;
   /** Delete sessions untouched for this many days; 0 (the default) keeps them forever. */
   sessionRetentionDays: number;
@@ -44,8 +41,6 @@ export interface Config {
   allow: string[];
   mcpServers: Record<string, McpServerConfig>;
   hooks: HooksConfig;
-  /** Retry a call on the next model when the current one returns an error. Only ZDR models are used. */
-  fallback: FallbackConfig;
   /** Let reasoning models think before answering (slower, more accurate). Toggle at runtime with ctrl+t or /think. */
   thinking: boolean;
   /** How hard to think when thinking is on. Sent explicitly: the model's own default was measured slower. */
@@ -73,15 +68,6 @@ export interface Config {
   providers: Record<string, ProviderSettings>;
   /** Signed-in AI Chat account: non-secret settings travel with it (providers, mcp, hooks and tokens never do). */
   account?: AccountState;
-}
-
-export interface FallbackConfig {
-  /** Tried in order after the main model. */
-  models: string[];
-  /** Optional: no output (text, thinking or tool call) within this time also triggers the next model. 0 = off. */
-  firstTokenTimeoutMs: number;
-  /** After falling back, keep using the fallback model this long before retrying the main model. */
-  stickyMs: number;
 }
 
 export const THINKING_LEVELS = ['low', 'medium', 'high'] as const;
@@ -122,7 +108,6 @@ const DEFAULTS: Config = {
   subagents: false,
   multiAgent: false,
   providers: {},
-  fallback: { models: DEFAULT_FALLBACK, firstTokenTimeoutMs: 0, stickyMs: 5 * 60_000 },
 };
 
 async function readJson(path: string): Promise<Record<string, unknown>> {
@@ -217,7 +202,6 @@ export async function loadConfig(cwd: string, opts: { trusted: boolean }): Promi
       ([, s]) => s && s.enabled !== false,
     ),
   );
-  merged.fallback = { ...DEFAULTS.fallback, ...(global.fallback as object), ...(project.fallback as object) };
   // Hooks from both levels run; global first.
   const gh = (global.hooks ?? {}) as HooksConfig;
   const ph = (project.hooks ?? {}) as HooksConfig;

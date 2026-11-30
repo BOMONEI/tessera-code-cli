@@ -741,9 +741,6 @@ export function TuiApp({
               });
               push({ kind: 'user', text: `↳ ${ev.text}` });
               break;
-            case 'fallback':
-              push({ kind: 'info', text: `↪ ${ev.from} ${ev.reason}; switched to ${ev.to}` });
-              break;
             case 'compacted':
               push({ kind: 'info', text: `(context compacted from ${formatTokens(ev.before)} tokens)` });
               break;

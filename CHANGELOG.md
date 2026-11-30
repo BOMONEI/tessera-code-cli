@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.37 — 2026-11-27
+
+### Changed
+- **Auto-compaction is a single summarize-and-restart at 90% of the limit, Codex-style.** The incremental free
+  prune that shaved a little off the context at 80% and repeated every few turns is gone — the history now stays
+  byte-identical between compactions (the prompt cache holds), and at 90% the older part is summarized in one pass
+  and the turn restarts on the small summary. A long tool loop compacts between steps the same way, the limit
+  itself is the hard ceiling (95% of the model's window), and the free clear of old tool results remains only on
+  the overflow safety net: when the provider answers 400, clearing them is tried before paying for a summary.
+  A turn that is being interrupted is never compacted.
+
+- **No more model fallback: every request goes to the one model you chose, and only to it.** The `glm-5.3-flash →
+  qwen3.8-flash` chain is gone — an application error (an HTTP status, a provider 400) is reported as-is instead of
+  being retried on another model, and once output has started the stream is never re-run. What is kept is the
+  same-model transport retry: a stream that dies before its first byte (a dropped connection, a fetch-timeout hang)
+  is re-requested once on the same model. A `fallback` key left in an older `config.json` is simply ignored.
+  `/doctor` says so (`no fallback`), and the `fallback` warning lines are gone with the chain.
+
 ## 0.7.36 — 2026-11-27
 
 ### Changed

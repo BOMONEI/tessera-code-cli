@@ -125,9 +125,6 @@ export class Repl {
           case 'info':
             stdout.write(dim(`${ev.text}\n`));
             break;
-          case 'fallback':
-            stdout.write(yellow(`\n↪ ${ev.from} ${ev.reason}; switched to ${ev.to}\n`));
-            break;
           case 'compacted':
             stdout.write(dim(`(context compacted from ${formatTokens(ev.before)} tokens)\n`));
             break;

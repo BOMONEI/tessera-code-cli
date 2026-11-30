@@ -264,9 +264,6 @@ export class SessionController {
             this.emit({ kind: 'user', text: `↳ ${ev.text}` });
             this.pushState();
             break;
-          case 'fallback':
-            this.emit({ kind: 'info', text: `↪ ${ev.from} ${ev.reason}; switched to ${ev.to}` });
-            break;
           case 'compacted':
             this.emit({ kind: 'info', text: `(context compacted from ${formatTokens(ev.before)} tokens)` });
             break;

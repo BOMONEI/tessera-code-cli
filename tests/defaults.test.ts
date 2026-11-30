@@ -22,6 +22,15 @@ describe('defaults', () => {
   });
 });
 
+describe('the retired `fallback` setting', () => {
+  it('is parsed without error and simply ignored (the chosen model serves every request)', async () => {
+    writeFileSync(GLOBAL_CONFIG, JSON.stringify({ model: 'glm-5.3-flash', fallback: { models: ['qwen3.8-flash'], stickyMs: 1 } }));
+    const cfg = await loadConfig(project(), { trusted: false });
+    expect(cfg.model).toBe('glm-5.3-flash');
+    // The key is left in the merged object untouched (nothing reads it any more): a request stays on `model`.
+  });
+});
+
 describe('built-in exa MCP server', () => {
   it('is written to a new config.json and always loaded', async () => {
     await ensureGlobalDefaults();

@@ -49,10 +49,10 @@ export async function runDoctor(app: App): Promise<Check[]> {
     checks.push({ ok: false, name: 'OpenCode Go API', detail: `unreachable: ${(e as Error).message}` });
   }
 
-  const chain = [app.agent.model, ...app.fallbackModels.map((id) => findModel(app.catalog, id))];
-  const nonZdr = chain.filter((m) => !modelIsZdr(m)).map((m) => m.id);
+  const model = app.agent.model;
+  const nonZdr = modelIsZdr(model) ? [] : [model.id];
   // Another provider's non-ZDR model is the user's choice (warned about), so it is a warning, not a failure.
-  checks.push({ ok: nonZdr.length ? 'warn' : true, name: 'Models (ZDR)', detail: `${chain.map((m) => m.id).join(' → ')}${nonZdr.length ? ` · not ZDR: ${nonZdr.join(', ')}` : ''}` });
+  checks.push({ ok: nonZdr.length ? 'warn' : true, name: 'Models (ZDR)', detail: `${model.id}${nonZdr.length ? ` · not ZDR: ${nonZdr.join(', ')}` : ''} · every request goes to this model (no fallback)` });
 
   const catalogFile = join(HOME_DIR, 'cache', 'models.json');
   const age = existsSync(catalogFile) ? (Date.now() - statSync(catalogFile).mtimeMs) / 3_600_000 : undefined;

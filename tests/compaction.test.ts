@@ -93,16 +93,16 @@ function agent(contextLimit: number, window = model.context) {
 }
 
 describe('context limit', () => {
-  it('lets a turn that outgrows the limit finish, then compacts', async () => {
+  it('lets a turn that outgrows the limit finish, then compacts once', async () => {
     prompts.length = 0;
     script.push('tool', 'tool', 'bigtext');
-    const a = agent(1000); // 1M window: far from the hard limit
+    const a = agent(1500); // the steps stay under the hard limit; only the finished turn crosses it
     const events = [];
     for await (const ev of a.run('do the task')) events.push(ev);
     const types = events.map((e) => e.type);
     // No compaction between steps: every step still sees the original prompt.
     for (const p of prompts) expect(JSON.stringify(p)).toContain('do the task');
-    expect(types.filter((t) => t === 'compacted')).toHaveLength(1);
+    expect(types.filter((t) => t === 'compacted')).toHaveLength(1); // one summary, no incremental clears
     expect(types.indexOf('compacted')).toBeGreaterThan(types.indexOf('turn-finish'));
     expect(JSON.stringify(a.messages[0])).toContain('SUMMARY-OF-WORK');
     expect(JSON.stringify(a.messages)).not.toContain('do the task'); // the history is just the summary now
@@ -117,6 +117,7 @@ describe('context limit', () => {
       events.push(ev);
       if (ev.type === 'tool-result') controller.abort();
     }
+    script.length = 0; // the aborted attempt may leave its next scripted step unconsumed
     expect(events.some((e) => e.type === 'compacted')).toBe(false);
   });
 
@@ -353,9 +354,11 @@ describe('context limit', () => {
     expect(JSON.stringify(a.messages)).not.toContain('Interrupted by user');
   });
 
-  it('caps the limit at 80% of the smallest model window', () => {
+  it('caps the limit at 95% of the model window (the hard ceiling)', () => {
     const a = new Agent({ model: { ...model, context: 100_000 }, apiKey: 'k', sessionId: 's', system: '', tools: {}, maxSteps: 1, thinking: false, contextLimit: 300_000 });
-    expect(a.contextLimit).toBe(80_000);
+    expect(a.contextLimit).toBe(95_000);
+    // compaction is triggered at 90% of that, Codex-style.
+    expect(Math.floor(a.contextLimit * 0.9)).toBe(85_500);
   });
 });
 
@@ -436,6 +439,26 @@ describe('compaction split and prune', () => {
     const messages = [user('q'), ...Array.from({ length: 15 }, (_, i) => toolMsg(String(i)))];
     const once = pruneToolResults(messages)!;
     expect(pruneToolResults(once.messages)).toBeUndefined();
+  });
+});
+
+describe('auto-compaction is a single summarize-and-restart at 90% (Codex-style)', () => {
+  it('summarizes a turn sitting at 90%, with no incremental clearing in between', async () => {
+    prompts.length = 0;
+    script.push('text');
+    // A large user turn holds the context at ~90% of the limit; nothing is cleared step by step.
+    const msgs: ModelMessage[] = [{ role: 'user', content: 'x'.repeat(400_000) }];
+    const probe = agent(1_000_000);
+    probe.replaceHistory(msgs);
+    const a = agent(Math.ceil(probe.contextTokens / 0.9)); // the history sits at 90% of this limit
+    a.replaceHistory(msgs);
+    expect(a.contextTokens).toBeGreaterThanOrEqual(a.contextLimit * 0.9);
+    expect(a.contextTokens).toBeLessThan(a.contextLimit); // not at the cap: the gate, not the ceiling, fires
+    const events: AgentEvent[] = [];
+    for await (const ev of a.run('go')) events.push(ev);
+    expect(events.some((e) => e.type === 'compacted')).toBe(true); // one summary
+    expect(events.some((e) => e.type === 'info')).toBe(false); // and no micro-prune notice at all
+    expect(JSON.stringify(a.messages[0])).toContain('SUMMARY-OF-WORK');
   });
 });
 
@@ -539,7 +562,7 @@ describe('context overflow recovery', () => {
   });
 });
 
-describe('free prune batches to keep the prompt cache warm', () => {
+describe('the overflow safety net clears old results once before paying for a summary', () => {
   const seed = (count: number, size: number): ModelMessage[] => {
     const msgs: ModelMessage[] = [];
     for (let i = 0; i < count; i++) {
@@ -548,51 +571,19 @@ describe('free prune batches to keep the prompt cache warm', () => {
     }
     return msgs;
   };
-  const eventsOf = async (a: ReturnType<typeof agent>) => {
+
+  it('provider 400 with many old results: clears them (no model call) and retries, no summary', async () => {
+    prompts.length = 0;
+    script.length = 0;
+    contextOverflowLeft = 1; // the first stream is rejected; the retry runs the scripted steps
+    script.push('text');
+    const a = agent(200_000);
+    a.replaceHistory(seed(30, 8000)); // 18 results beyond the twelve kept; clearing frees the window without a summary
     const events: AgentEvent[] = [];
     for await (const ev of a.run('go')) events.push(ev);
     const infos = events.filter((e) => e.type === 'info').map((e) => (e as { text: string }).text);
-    return { events, infos };
-  };
-
-  it('waits at 80% while the pending savings are small — the history stays byte-identical', async () => {
-    prompts.length = 0;
-    script.push('text');
-    const probe = agent(1_000_000);
-    probe.replaceHistory(seed(15, 400)); // 3 results beyond the twelve kept, ~100 tokens each: ~300 saved
-    const a = agent(Math.ceil(probe.contextTokens / 0.9)); // the history sits at 90% of this limit
-    a.replaceHistory(seed(15, 400));
-    expect(a.contextTokens).toBeGreaterThanOrEqual(a.contextLimit * 0.8);
-    const { events, infos } = await eventsOf(a);
-    expect(infos.some((t) => t.includes('older tool results cleared'))).toBe(false); // not worth the cache
-    expect(events.some((e) => e.type === 'compacted')).toBe(false);
-  });
-
-  it('clears in one batch once the pending savings are worth it, without a summary', async () => {
-    prompts.length = 0;
-    script.push('text');
-    const probe = agent(1_000_000);
-    probe.replaceHistory(seed(30, 8000)); // 18 results beyond the twelve kept, ~2000 tokens each: ~36k saved
-    const ctx = probe.contextTokens;
-    const a = agent(Math.ceil(ctx / 0.9));
-    a.replaceHistory(seed(30, 8000));
-    expect(a.contextTokens).toBeGreaterThanOrEqual(a.contextLimit * 0.8);
-    const { events, infos } = await eventsOf(a);
-    expect(infos.some((t) => t.includes('older tool results cleared'))).toBe(true); // worth the cache
-    expect(events.some((e) => e.type === 'compacted')).toBe(false); // no summary needed
-    expect(a.contextTokens).toBeLessThan(ctx); // the history really shrank
-  });
-
-  it('forces the clear at the limit itself, however small the savings', async () => {
-    prompts.length = 0;
-    script.push('text');
-    const probe = agent(1_000_000);
-    probe.replaceHistory(seed(15, 400));
-    const a = agent(probe.contextTokens); // the history sits at 100% of this limit
-    a.replaceHistory(seed(15, 400));
-    expect(a.contextTokens).toBeGreaterThanOrEqual(a.contextLimit);
-    const { events, infos } = await eventsOf(a);
-    expect(infos.some((t) => t.includes('older tool results cleared'))).toBe(true); // still beats a summary
-    expect(events.some((e) => e.type === 'compacted')).toBe(false);
+    expect(infos.some((t) => t.includes('older tool results cleared to fit the window'))).toBe(true);
+    expect(events.some((e) => e.type === 'compacted')).toBe(false); // the free pass was enough: no summarizer call
+    expect(events.at(-1)?.type).toBe('turn-finish'); // the turn continued after clearing
   });
 });

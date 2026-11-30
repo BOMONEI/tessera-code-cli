@@ -47,9 +47,6 @@ async function runPrint(app: App, input: string): Promise<void> {
       midLine = false;
     } else if (ev.type === 'info') {
       stderr.write(dim(`${ev.text}\n`));
-    } else if (ev.type === 'fallback') {
-      stderr.write(yellow(`${midLine ? '\n' : ''}↪ ${ev.from} ${ev.reason}; switched to ${ev.to}\n`));
-      midLine = false;
     } else if (ev.type === 'turn-finish') {
       stderr.write(dim(`\n${formatTiming(ev)} · ${formatUsage(ev.usage)} · context ${formatTokens(app.agent.contextTokens)} · ${formatClock()}\n`));
     } else if (ev.type === 'error') {

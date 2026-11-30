@@ -88,7 +88,6 @@ export interface App {
   /** Re-reads mcpServers from the config files and reconnects (/mcp reload); resolves with the new status. */
   reloadMcp(): Promise<McpServerStatus[]>;
   /** Fallback model ids in use, in order. */
-  fallbackModels: string[];
   /** Startup problems worth showing (invalid hook matchers etc.). */
   warnings: string[];
   /** False when privileged project settings were ignored because the user did not trust them. */
@@ -281,9 +280,6 @@ export async function createApp(opts: AppOptions): Promise<App> {
 
   const model = findModel(catalog, opts.model ?? config.model);
   if (!isAllowedModel(model)) throw new NonZdrModelError(model.id);
-  // Fallbacks must be ZDR and known to the catalog (unknown ids would have no limits or prices).
-  const skipped = config.fallback.models.filter((id) => !isZdr(id) || !catalog.some((m) => m.id === id));
-  const fallbackModels = config.fallback.models.filter((id) => !skipped.includes(id)).map((id) => findModel(catalog, id));
   const agent: Agent = new Agent({
     model,
     apiKey: auth.key,
@@ -294,7 +290,6 @@ export async function createApp(opts: AppOptions): Promise<App> {
     thinking: opts.thinking ?? config.thinking,
     thinkingLevel: config.thinkingLevel,
     thinkingAuto: config.thinkingAuto,
-    fallback: { models: fallbackModels, firstTokenTimeoutMs: config.fallback.firstTokenTimeoutMs, stickyMs: config.fallback.stickyMs },
     contextLimit: config.contextLimit,
     // After a compaction the current heads of recently edited files are re-injected (claude-code restores them):
     // up to 5 files, ~5k tokens each.
@@ -417,7 +412,6 @@ export async function createApp(opts: AppOptions): Promise<App> {
       throw new MissingProviderKeyError(`No API key for ${providerDef(next.provider)!.name}: /auth ${next.provider} <key> first.`);
     }
     agent.model = next;
-    agent.resetFallback();
     agent.system = await systemPrompt(agent.model.id);
   };
 
@@ -506,15 +500,13 @@ export async function createApp(opts: AppOptions): Promise<App> {
     },
     reloadMcp,
     projectTrusted: trusted,
-    fallbackModels: fallbackModels.filter((m) => m.id !== model.id).map((m) => m.id),
     warnings: [
       ...(auth.key || model.provider ? [] : [NO_API_KEY]),
       ...(modelIsZdr(model) ? [] : [nonZdrWarning(model)]),
       ...hooks.warnings,
-      ...unknownProviderWarnings(config.providers),
-      ...skipped.map((id) => `Fallback model ${id} ignored: ${isZdr(id) ? 'not in the model catalog' : 'not zero-data-retention'}.`)],
+      ...unknownProviderWarnings(config.providers),],
     async *run(prompt, signal, images) {
-      // The OpenCode key is needed for Go models (and the fallback chain); other providers check their own key.
+      // The OpenCode key is needed for Go models; other providers check their own key.
       if (!agent.model.provider && !agent.apiKey) {
         yield { type: 'error', message: NO_API_KEY };
         return;
