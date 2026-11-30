@@ -164,8 +164,10 @@ export function estimateMessagesTokens(messages: ModelMessage[]): number {
 const CLEARED_RESULT = '[older tool result cleared to save context — re-run the tool or read the file if you need it again]';
 
 /** Claude-code-style microcompact: clears the tool results of older turns (the most recent `protect` results stay
- *  intact) without any LLM call. Returns undefined when there is nothing to clear. */
-export function pruneToolResults(messages: ModelMessage[], protect = 3): ModelMessage[] | undefined {
+ *  intact) without any LLM call. Returns the rewritten history and how many tokens it saved — undefined when
+ *  nothing new was there to clear (an already-pruned history prunes to nothing). The caller weighs `saved`
+ *  against the prompt cache: rewriting the history's front invalidates the whole cached prefix. */
+export function pruneToolResults(messages: ModelMessage[], protect = 12): { messages: ModelMessage[]; saved: number } | undefined {
   const resultIdx: number[] = [];
   messages.forEach((m, i) => {
     if (m.role === 'tool') resultIdx.push(i);
@@ -173,15 +175,22 @@ export function pruneToolResults(messages: ModelMessage[], protect = 3): ModelMe
   if (resultIdx.length <= protect) return undefined;
   const cutoff = resultIdx[resultIdx.length - protect]!;
   let changed = false;
+  let saved = 0;
   const out = messages.map((m, i) => {
-    if (m.role !== 'tool' || i >= cutoff) return m;
-    changed = true;
-    const content = Array.isArray(m.content)
-      ? (m.content as Array<{ type: string }>).map((p) => (p.type === 'tool-result' ? { ...p, output: { type: 'text', value: CLEARED_RESULT } } : p))
-      : m.content;
+    if (m.role !== 'tool' || i >= cutoff || !Array.isArray(m.content)) return m;
+    const content = (m.content as Array<Record<string, unknown>>).map((p) => {
+      if (p.type !== 'tool-result') return p;
+      const raw = (p as { output?: unknown }).output;
+      const value = raw && typeof raw === 'object' && 'value' in raw ? (raw as { value?: unknown }).value : raw;
+      const text = typeof value === 'string' ? value : JSON.stringify(value);
+      if (text === CLEARED_RESULT) return p; // cleared on an earlier pass — not a change, not a saving
+      changed = true;
+      saved += textTokens(text);
+      return { ...p, output: { type: 'text', value: CLEARED_RESULT } };
+    });
     return { ...m, content } as ModelMessage;
   });
-  return changed ? out : undefined;
+  return changed ? { messages: out, saved } : undefined;
 }
 
 /** Compaction keeps a verbatim tail (claude-code keeps a short tail; gemini keeps 30%): the last messages worth up

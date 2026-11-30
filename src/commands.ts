@@ -543,9 +543,11 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       const { agent } = app;
       if (arg === 'show' || arg === 'hide') {
         app.config.showThinking = arg === 'show';
-        return { output: app.config.showThinking ? 'Thinking is shown while the model works (folded afterwards; ctrl+o expands).' : 'Thinking is hidden (only the status line shows it is thinking; ctrl+o still shows it in full).' };
+        await saveGlobalSetting('showThinking', app.config.showThinking); // survives the restart too
+        return {
+          output: `${app.config.showThinking ? 'Thinking is shown while the model works (folded afterwards; ctrl+o expands).' : 'Thinking is hidden (only the status line shows it is thinking; ctrl+o still shows it in full).'} Saved as the default.`,
+        };
       }
-      if (!agent.model.reasoning) return { output: `${agent.model.id} has no reasoning mode.` };
       // "auto high" (auto, at most high), "low" / "on low" (always low), "on", "auto", "off" or nothing (toggle).
       const words = arg.toLowerCase().split(/\s+/).filter(Boolean);
       const switchTo = words.find((w) => w === 'on' || w === 'off' || w === 'auto');
@@ -553,12 +555,15 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       if (words.length > (switchTo ? 1 : 0) + (level ? 1 : 0) || (switchTo === 'off' && level)) {
         return { output: 'Usage: /think [on|auto|off] [low|medium|high] · /think show|hide' };
       }
-      if (level) agent.thinkingLevel = level;
-      if (switchTo === 'off') agent.thinking = false;
-      else if (switchTo || level) {
-        agent.thinking = true;
-        agent.thinkingAuto = switchTo === 'auto';
-      } else agent.thinking = !agent.thinking;
+      if (switchTo === 'off') agent.thinking = false; // turning it off works on any model, reasoning or not
+      else {
+        if (!agent.model.reasoning) return { output: `${agent.model.id} has no reasoning mode.` };
+        if (level) agent.thinkingLevel = level;
+        if (switchTo || level) {
+          agent.thinking = true;
+          agent.thinkingAuto = switchTo === 'auto';
+        } else agent.thinking = !agent.thinking;
+      }
       if (save) {
         await saveGlobalSetting('thinking', agent.thinking); // new sessions start in this mode too
         if (agent.thinking) {
@@ -803,6 +808,11 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
             }
           } catch {
             warn = ' Encrypted secrets were not applied — the passphrase is wrong or the data was damaged.';
+          }
+          if (applied.includes('providers') || applied.includes('mcpServers')) {
+            // The registry and the cached model clients still hold the old keys and oauth tokens.
+            setProviderSettings(app.config.providers);
+            app.invalidateModels();
           }
           return done(applied);
         });

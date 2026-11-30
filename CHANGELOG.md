@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.35 — 2026-11-27
+
+### Fixed
+- **The prompt cache stopped going cold turn after turn in long sessions.** The free prune that clears older tool
+  results used to rewrite the history's front every turn past 80% of the limit — and a prompt cache is keyed on the
+  prefix, so every turn re-read the whole context at full input price (`cached 0%`). The clear is batched now: it
+  waits until what it would drop is worth at least 20k tokens (the twelve most recent results always stay intact),
+  or until the context reaches the limit itself, where any saving still beats the summarizer. A history that has
+  nothing new to clear is left byte-identical — which also stops the `older tool results cleared` notice from
+  repeating every turn, and keeps rewind checkpoints aligned (the prune never removes messages, only content).
+
+### Changed
+- `/think show` and `/think hide` are saved as the default now (they used to reset on restart), and `/think off`
+  works — and saves — on models without a reasoning mode (turning it on is still refused there).
+
+### Fixed (second)
+- `/account pull` applies the pulled `providers`/`mcpServers` to the running session at once: the provider registry
+  and the cached model clients are refreshed, so pulled keys and oauth tokens work without a restart (the pulled
+  `apiKey` already did; `/login` always did it this way).
+
 ## 0.7.34 — 2026-11-27
 
 ### Changed

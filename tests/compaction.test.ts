@@ -421,14 +421,21 @@ describe('compaction split and prune', () => {
     expect([...toCompress, ...tail]).toEqual(messages);
   });
 
-  it('prunes older tool results and keeps the most recent three', () => {
-    const messages = [user('q'), toolMsg('1'), toolMsg('2'), toolMsg('3'), toolMsg('4'), toolMsg('5')];
+  it('prunes older tool results and keeps the most recent twelve, reporting the tokens it saved', () => {
+    const messages = [user('q'), ...Array.from({ length: 15 }, (_, i) => toolMsg(String(i)))];
     const pruned = pruneToolResults(messages)!;
-    expect(out(pruned[1]!)).toContain('cleared');
-    expect(out(pruned[2]!)).toContain('cleared');
-    expect(out(pruned[3]!)).toBe('x'.repeat(200)); // the last three stay intact
-    expect(out(pruned[5]!)).toBe('x'.repeat(200));
-    expect(pruneToolResults([user('q'), toolMsg('1'), toolMsg('2')])).toBeUndefined(); // nothing to clear
+    expect(pruned.saved).toBeGreaterThan(0);
+    expect(out(pruned.messages[1]!)).toContain('cleared');
+    expect(out(pruned.messages[3]!)).toContain('cleared'); // the first three go
+    expect(out(pruned.messages[4]!)).toBe('x'.repeat(200)); // the last twelve stay intact
+    expect(out(pruned.messages[15]!)).toBe('x'.repeat(200));
+    expect(pruneToolResults([user('q'), toolMsg('1'), toolMsg('2')])).toBeUndefined(); // nothing beyond the twelve kept
+  });
+
+  it('is idempotent: an already-pruned history yields nothing (and no rewrite, no notice)', () => {
+    const messages = [user('q'), ...Array.from({ length: 15 }, (_, i) => toolMsg(String(i)))];
+    const once = pruneToolResults(messages)!;
+    expect(pruneToolResults(once.messages)).toBeUndefined();
   });
 });
 
@@ -532,31 +539,60 @@ describe('context overflow recovery', () => {
   });
 });
 
-describe('free prune starts at 80% of the limit', () => {
-  const seed = (): ModelMessage[] => {
+describe('free prune batches to keep the prompt cache warm', () => {
+  const seed = (count: number, size: number): ModelMessage[] => {
     const msgs: ModelMessage[] = [];
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < count; i++) {
       msgs.push({ role: 'assistant', content: [{ type: 'tool-call', toolCallId: `t${i}`, toolName: 'big', input: {} }] });
-      msgs.push({ role: 'tool', content: [{ type: 'tool-result', toolCallId: `t${i}`, toolName: 'big', output: { type: 'text', value: 'x'.repeat(2000) } }] });
+      msgs.push({ role: 'tool', content: [{ type: 'tool-result', toolCallId: `t${i}`, toolName: 'big', output: { type: 'text', value: 'x'.repeat(size) } }] });
     }
     return msgs;
   };
-
-  it('clears old tool results before the limit is reached, without a summary', async () => {
-    prompts.length = 0;
-    script.push('text');
-    const probe = agent(1_000_000);
-    probe.replaceHistory(seed());
-    const ctx = probe.contextTokens;
-    const a = agent(Math.ceil(ctx / 0.9)); // the history sits between 80% and 100% of this limit
-    a.replaceHistory(seed());
-    expect(a.contextTokens).toBeGreaterThanOrEqual(a.contextLimit * 0.8);
-    expect(a.contextTokens + 1).toBeLessThan(a.contextLimit);
+  const eventsOf = async (a: ReturnType<typeof agent>) => {
     const events: AgentEvent[] = [];
     for await (const ev of a.run('go')) events.push(ev);
     const infos = events.filter((e) => e.type === 'info').map((e) => (e as { text: string }).text);
-    expect(infos.some((t) => t.includes('older tool results cleared'))).toBe(true); // the free pass ran early
+    return { events, infos };
+  };
+
+  it('waits at 80% while the pending savings are small — the history stays byte-identical', async () => {
+    prompts.length = 0;
+    script.push('text');
+    const probe = agent(1_000_000);
+    probe.replaceHistory(seed(15, 400)); // 3 results beyond the twelve kept, ~100 tokens each: ~300 saved
+    const a = agent(Math.ceil(probe.contextTokens / 0.9)); // the history sits at 90% of this limit
+    a.replaceHistory(seed(15, 400));
+    expect(a.contextTokens).toBeGreaterThanOrEqual(a.contextLimit * 0.8);
+    const { events, infos } = await eventsOf(a);
+    expect(infos.some((t) => t.includes('older tool results cleared'))).toBe(false); // not worth the cache
+    expect(events.some((e) => e.type === 'compacted')).toBe(false);
+  });
+
+  it('clears in one batch once the pending savings are worth it, without a summary', async () => {
+    prompts.length = 0;
+    script.push('text');
+    const probe = agent(1_000_000);
+    probe.replaceHistory(seed(30, 8000)); // 18 results beyond the twelve kept, ~2000 tokens each: ~36k saved
+    const ctx = probe.contextTokens;
+    const a = agent(Math.ceil(ctx / 0.9));
+    a.replaceHistory(seed(30, 8000));
+    expect(a.contextTokens).toBeGreaterThanOrEqual(a.contextLimit * 0.8);
+    const { events, infos } = await eventsOf(a);
+    expect(infos.some((t) => t.includes('older tool results cleared'))).toBe(true); // worth the cache
     expect(events.some((e) => e.type === 'compacted')).toBe(false); // no summary needed
     expect(a.contextTokens).toBeLessThan(ctx); // the history really shrank
+  });
+
+  it('forces the clear at the limit itself, however small the savings', async () => {
+    prompts.length = 0;
+    script.push('text');
+    const probe = agent(1_000_000);
+    probe.replaceHistory(seed(15, 400));
+    const a = agent(probe.contextTokens); // the history sits at 100% of this limit
+    a.replaceHistory(seed(15, 400));
+    expect(a.contextTokens).toBeGreaterThanOrEqual(a.contextLimit);
+    const { events, infos } = await eventsOf(a);
+    expect(infos.some((t) => t.includes('older tool results cleared'))).toBe(true); // still beats a summary
+    expect(events.some((e) => e.type === 'compacted')).toBe(false);
   });
 });

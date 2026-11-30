@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -52,6 +52,7 @@ const app = {
   ctx: { cwd: '/tmp/commands-test' },
   listSkills: async () => [],
   setApiKey: () => {},
+  invalidateModels: vi.fn(),
   agent: {
     model: { id: 'mimo-v2.6-flash', format: 'chat', context: 500_000, output: 32_000, reasoning: true, cost: { input: 0, output: 0, cacheRead: 0 } },
     sessionId: 's',
@@ -354,6 +355,7 @@ describe('/account', () => {
     const applied = await r.keyPrompt!.run('the-passphrase');
     expect(applied.output).toMatch(/Pulled settings from http:\/\/s/);
     expect(applied.output).toMatch(/Changed: model, apiKey, providers/);
+    expect(app.invalidateModels).toHaveBeenCalled(); // the cached clients must not keep the old keys
   });
 
   it('pulls, applies the changed keys and shows the backup', async () => {
@@ -377,5 +379,30 @@ describe('/account', () => {
   it('shows usage for anything else', async () => {
     const r = await runCommand(app, '/account nope');
     expect(r.output).toMatch(/Usage: \/account/);
+  });
+});
+
+describe('/think persistence and non-reasoning models', () => {
+  const conf = () => JSON.parse(readFileSync(join(HOME_DIR, 'config.json'), 'utf8')) as Record<string, unknown>;
+
+  it('saves show|hide as the default', async () => {
+    const hidden = await runCommand(app, '/think hide');
+    expect(hidden.output).toMatch(/Saved as the default/);
+    expect(conf().showThinking).toBe(false);
+    const shown = await runCommand(app, '/think show');
+    expect(shown.output).toMatch(/Saved as the default/);
+    expect(conf().showThinking).toBe(true);
+  });
+
+  it('turns thinking off (and saves it) on a model without reasoning, but refuses to turn it on', async () => {
+    const noReason = { ...app, agent: { ...app.agent, model: { ...app.agent.model, reasoning: false }, thinking: true } } as unknown as App;
+    const picker = await runCommand(noReason, '/think'); // the picker is the ctrl+s path
+    const off = picker.choose!.options.findIndex((o) => o.label === 'off');
+    const applied = await picker.choose!.select(off, true);
+    expect(applied.output).toMatch(/Thinking off — faster/);
+    expect(applied.output).toMatch(/saved as the default/);
+    expect(conf().thinking).toBe(false);
+    const refused = await runCommand(noReason, '/think high');
+    expect(refused.output).toMatch(/no reasoning mode/);
   });
 });

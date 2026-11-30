@@ -246,6 +246,11 @@ function isTransportError(e: unknown): boolean {
  */
 const PRUNE_AT_FRACTION = 0.8;
 
+/** Rewriting the history's front throws away the whole prompt cache (a full re-read at the input price), so the
+ *  free pass waits until the old results it would clear are worth at least this many tokens — unless the context
+ *  has reached the limit itself, where a clear beats the summarizer no matter how small. */
+const PRUNE_MIN_SAVED = 20_000;
+
 export class Agent {
   messages: ModelMessage[];
   model: ModelInfo;
@@ -474,11 +479,12 @@ export class Agent {
     if (this.messages.length && this.contextTokens + incoming >= this.contextLimit * PRUNE_AT_FRACTION) {
       const before = this.contextTokens;
       // The free pass first (claude-code's microcompact): clear old tool results — often enough without a summary.
-      // It now starts at 80% of the limit, so the context hovers below the cap all along (see PRUNE_AT_FRACTION).
+      // It starts at 80% of the limit (PRUNE_AT_FRACTION); the clear itself is batched to spare the prompt
+      // cache (PRUNE_MIN_SAVED), so the prefix changes a few times per session, not every turn.
       const pruned = pruneToolResults(this.messages);
-      if (pruned) {
-        this.replaceHistory(pruned);
-        this.contextTokens = estimateTokens(pruned);
+      if (pruned && (pruned.saved >= PRUNE_MIN_SAVED || this.contextTokens + incoming >= this.contextLimit)) {
+        this.replaceHistory(pruned.messages);
+        this.contextTokens = estimateTokens(pruned.messages);
         yield { type: 'info', text: 'older tool results cleared to save context' };
       }
       if (this.contextTokens + incoming >= this.contextLimit) {
@@ -633,8 +639,8 @@ export class Agent {
               let rebuilt = messages;
               const pruned = pruneToolResults(messages);
               if (pruned) {
-                messages = pruned;
-                rebuilt = pruned;
+                messages = pruned.messages;
+                rebuilt = pruned.messages;
                 notices.push({ type: 'info', text: 'older tool results cleared to save context' });
               }
               if (!pruned || estimateMessagesTokens(messages) >= this.hardContextLimit) {
@@ -900,8 +906,8 @@ export class Agent {
         const before = this.contextTokens;
         const pruned = pruneToolResults(this.messages);
         if (pruned) {
-          this.replaceHistory(pruned);
-          this.contextTokens = estimateTokens(pruned);
+          this.replaceHistory(pruned.messages);
+          this.contextTokens = estimateTokens(pruned.messages);
           yield { type: 'info', text: 'older tool results cleared to save context' };
         }
         if (this.contextTokens >= this.contextLimit) {
