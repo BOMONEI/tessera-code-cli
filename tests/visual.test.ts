@@ -174,4 +174,61 @@ describe.runIf(soffice)('rendering with LibreOffice', () => {
     expect(some).toMatchObject({ total: 3, first: 2, last: 3 });
     expect(some.images[0]!.data).toBe(all.images[1]!.data);
   }, 60_000);
+
+  describe('text-first extraction', () => {
+    const FODT = (t: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text"><office:body><office:text><text:p>${t}</text:p></office:text></office:body></office:document>`;
+    const FODS = (rows: string[][]) =>
+      `<?xml version="1.0" encoding="UTF-8"?><office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.spreadsheet"><office:body><office:spreadsheet>${rows
+        .map((r) => `<table:table table:name="Data">${r.map((c) => `<table:table-row><table:table-cell office:value-type="string"><text:p>${c}</text:p></table:table-cell></table:table-row>`).join('')}</table:table>`)
+        .join('')}</office:spreadsheet></office:body></office:document>`;
+
+    it('extracts a word document as text in one result', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'tessera-text-test-'));
+      writeFileSync(join(dir, 'doc.fodt'), FODT('the quick brown fox'));
+      execFileSync(soffice!, ['--headless', '--convert-to', 'docx', '--outdir', dir, join(dir, 'doc.fodt')], { stdio: 'ignore' });
+      const { extractText } = await import('../src/tools/render.js');
+      const t = await extractText(join(dir, 'doc.docx'));
+      expect(t.chunks).toBe(1);
+      expect(t.text).toContain('the quick brown fox');
+    }, 60_000);
+
+    it('extracts every sheet of a spreadsheet as labeled CSV text', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'tessera-sheet-test-'));
+      writeFileSync(join(dir, 'book.fods'), FODS([['alice', 'bob']]));
+      execFileSync(soffice!, ['--headless', '--convert-to', 'ods', '--outdir', dir, join(dir, 'book.fods')], { stdio: 'ignore' });
+      const { extractText } = await import('../src/tools/render.js');
+      const t = await extractText(join(dir, 'book.ods'));
+      expect(t.chunks).toBe(1);
+      expect(t.text).toContain('alice');
+      expect(t.text).toMatch(/^\[sheet: /m);
+    }, 60_000);
+
+    it('extracts the text of every PDF page, with page markers', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'tessera-pdf-test-'));
+      writeFileSync(join(dir, 'doc.fodt'), FODT('thePDFtextmarker'));
+      execFileSync(soffice!, ['--headless', '--convert-to', 'pdf', '--outdir', dir, join(dir, 'doc.fodt')], { stdio: 'ignore' });
+      const { extractText } = await import('../src/tools/render.js');
+      const t = await extractText(join(dir, 'doc.pdf'));
+      expect(t.chunks).toBeGreaterThanOrEqual(1);
+      expect(t.text).toContain('thePDFtextmarker');
+      expect(t.text).toMatch(/^\[page 1\]/m);
+    }, 60_000);
+
+    it('the read tool returns extracted text first and page images only when asked', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'tessera-read-test-'));
+      writeFileSync(join(dir, 'doc.fodt'), FODT('readToolTextFirst'));
+      execFileSync(soffice!, ['--headless', '--convert-to', 'docx', '--outdir', dir, join(dir, 'doc.fodt')], { stdio: 'ignore' });
+      const showImages = vi.fn();
+      const ctx = { cwd: dir, readFiles: new Map(), showImages, canSeeImages: () => true, permissions: {} as never } as never;
+      const { fileTools } = await import('../src/tools/files.js');
+      const read = (fileTools(ctx).read as unknown as { execute: (i: object, o: object) => Promise<string> }).execute;
+      const out = await read({ path: join(dir, 'doc.docx') }, { abortSignal: undefined, messages: [] });
+      expect(out).toContain('readToolTextFirst');
+      expect(showImages).not.toHaveBeenCalled();
+      const paged = await read({ path: join(dir, 'doc.docx'), pages: '1' }, { abortSignal: undefined, messages: [] });
+      expect(showImages).toHaveBeenCalledTimes(1); // only the explicit pages request rendered anything
+      expect(paged).toContain('page 1');
+    }, 60_000);
+  });
 });

@@ -250,9 +250,27 @@ export async function createApp(opts: AppOptions): Promise<App> {
   /** Reports of background subagents that finished uncollected: they go out with the next prompt. */
   const pendingReports: string[] = [];
   /** A background subagent's report wakes the agent when no turn is running (claude-code style). The report
-   *  itself rides the turn as beforeTurn context; this only starts the turn. */
-  const maybeAutoTurn = () => {
+   *  itself rides the turn as beforeTurn context; this only starts the turn. Reports that land within a short
+   *  window of each other ride one auto-turn together, instead of waking one turn per report. */
+  const AUTO_REPORT_MERGE_MS = 2_500;
+  const AUTO_REPORT_MAX_WAIT_MS = 10_000;
+  let autoTimer: ReturnType<typeof setTimeout> | undefined;
+  let autoFirstAt = 0;
+  const fireAutoTurn = () => {
+    autoTimer = undefined;
+    autoFirstAt = 0;
     if (!running && pendingReports.length && app.onAutoTurn) app.onAutoTurn(AUTO_TURN_PROMPT);
+  };
+  const maybeAutoTurn = () => {
+    if (running || !pendingReports.length || !app.onAutoTurn) return;
+    autoFirstAt ||= Date.now();
+    const delay = Math.min(AUTO_REPORT_MERGE_MS, AUTO_REPORT_MAX_WAIT_MS - (Date.now() - autoFirstAt));
+    if (autoTimer) clearTimeout(autoTimer);
+    if (delay <= 0) {
+      fireAutoTurn();
+      return;
+    }
+    autoTimer = setTimeout(fireAutoTurn, delay);
   };
   // One turn at a time; session switches and rewinds must not interleave with a running turn (its end would
   // overwrite the history they install).
@@ -286,6 +304,8 @@ export async function createApp(opts: AppOptions): Promise<App> {
     sessionId,
     system: await systemPrompt(model.id),
     tools: base,
+    // Set below, once the task tool exists: lets a polling-only step end the turn instead of waiting.
+    backgroundPending: () => backgroundPendingCount(),
     maxSteps: config.maxSteps,
     thinking: opts.thinking ?? config.thinking,
     thinkingLevel: config.thinkingLevel,
@@ -329,7 +349,8 @@ export async function createApp(opts: AppOptions): Promise<App> {
   ctx.showImages = (label, images) => agent.attachImages(label, images);
   ctx.canSeeImages = () => agent.model.images === true;
 
-  const { task, tasks, tail: subagentTailTool, cancelAll: cancelSubagents } = taskTool({
+  let backgroundPendingCount: () => number = () => 0;
+  const { task, tasks, tail: subagentTailTool, cancelAll: cancelSubagents, pendingCount } = taskTool({
     apiKey: auth.key,
     model: () => agent.model,
     tools: () => agent.tools,
@@ -346,6 +367,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       maybeAutoTurn();
     },
   });
+  backgroundPendingCount = pendingCount;
   /** The agent's tools: built-ins, connected MCP servers, and the subagent tools when subagents are on. */
   const rebuildTools = () => {
     const extras: ToolSet = agentsOn() ? { task, tasks } : {};
@@ -420,6 +442,9 @@ export async function createApp(opts: AppOptions): Promise<App> {
     store = next;
     pendingShell.length = 0; // "!cmd" output belongs to the session it was run in
     pendingReports.length = 0; // the reports belong to the session they were run in
+    if (autoTimer) clearTimeout(autoTimer); // a scheduled auto-turn belongs to the old session too
+    autoTimer = undefined;
+    autoFirstAt = 0;
     cancelSubagents(); // background subagents do not survive a session switch
     agent.switchSession(next.sessionId, loaded.messages, loaded.state?.total);
     // The saved gauge is the last real request size; the estimate would be far off for a long (Korean) history.

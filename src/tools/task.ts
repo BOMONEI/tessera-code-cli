@@ -262,6 +262,8 @@ export function taskTool(opts: TaskToolOptions) {
     }),
     /** The live tail of a background subagent (the viewer); undefined when the id is unknown. */
     tail: (id: string) => background.get(id)?.blocks,
+    /** How many background subagents are still queued or running (the agent ends its turn instead of polling them). */
+    pendingCount: () => [...background.values()].filter((t) => t.state !== 'done').length,
     /** Cancels every still-running background subagent (the session is being replaced). */
     cancelAll: () => {
       for (const t of background.values()) if (t.state !== 'done') t.ctrl.abort();

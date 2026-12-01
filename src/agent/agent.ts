@@ -62,6 +62,8 @@ export interface AgentOptions {
   earlyTools?: boolean;
   /** Stop hook: runs after a turn completes successfully. */
   afterTurn?: () => Promise<void>;
+  /** Background subagents still queued or running; a step that only polled for them ends the turn instead. */
+  backgroundPending?: () => number;
 }
 
 /** An image attached to a prompt: base64 data (stored as-is in the session) and its media type. */
@@ -550,10 +552,12 @@ export class Agent {
     };
     for (;;) {
       let cutIn = false;
+      let pollStopped = false; // the attempt's last step only polled for still-running background subagents
       let retryPending = false; // the attempt died on a network error and a retry cut-in is queued
       let escalated = false; // auto re-judged the thinking level mid-attempt; later steps go out at the new level
       const attempt = new AbortController();
       this.stepAbort = attempt;
+      const stepBudget = Math.max(1, this.opts.maxSteps - stepsSoFar);
       const attempted = (stepsSoFar || afterInterrupt) && completed.length ? [...history, ...completed] : history;
       const result = streamText({
         model: this.languageModel(),
@@ -561,7 +565,23 @@ export class Agent {
         // Images from earlier turns are replaced by a note when the current model cannot read them.
         messages: this.model.images ? attempted : withoutImages(attempted),
         tools,
-        stopWhen: isStepCount(Math.max(1, this.opts.maxSteps - stepsSoFar)), // a restart must not buy extra steps
+        // The step budget is fixed at attempt start (stepsSoFar mutates between steps; the condition must not
+        // re-read it); a step that only polled for background subagent reports stops the loop there instead of
+        // burning the next request on waiting (each report starts its own turn).
+        stopWhen: (state) => {
+          if (state.steps.length >= stepBudget) return true;
+          const last = state.steps.at(-1);
+          if (
+            last &&
+            last.toolCalls.length > 0 &&
+            last.toolCalls.every((c) => c.toolName === 'tasks') &&
+            (this.opts.backgroundPending?.() ?? 0) > 0
+          ) {
+            pollStopped = true;
+            return true;
+          }
+          return false;
+        },
         maxOutputTokens: Math.min(this.model.output, MAX_OUTPUT_TOKENS),
         // Mapped to reasoning_effort / thinking budgets per provider; non-reasoning models get no parameter. The level is
         // always explicit: leaving it to the provider default answered noticeably later on OpenCode Go.
@@ -746,7 +766,12 @@ export class Agent {
                 cutIn = true;
                 break;
               }
+              // The step only polled for background subagent reports (the stop condition above): end the turn
+              // instead of burning steps on waiting. Each report starts its own turn, which continues the task;
+              // the polled step's history is complete (its tool results already arrived).
+              const pollOnly = pollStopped && !signal?.aborted;
               finished = true;
+              if (pollOnly) yield { type: 'info', text: 'background subagents still working — the report arrives as its own turn' };
               yield {
                 type: 'turn-finish',
                 usage: turn,
@@ -758,7 +783,9 @@ export class Agent {
                   ? { stopNote: 'output limit reached — the answer was cut; send any prompt to continue' }
                   : stepLimit
                     ? { stopNote: `step limit (${this.opts.maxSteps}) reached after ${MAX_STEP_LIMIT_CONTINUES + 1} × ${this.opts.maxSteps} steps — send any prompt to continue` }
-                    : {}),
+                    : pollOnly
+                      ? { stopNote: 'background subagents still working — the report arrives as its own turn' }
+                      : {}),
                 ...(this.compactionSample.compactions ? { readsAfterCompaction: this.compactionSample.reads } : {}),
               };
               break;

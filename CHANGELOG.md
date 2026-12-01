@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.38 — 2026-12-01
+
+### Changed
+- **Documents are read as text first, the whole file in one result.** A PDF's full text arrives at once (one
+  `[page n]` block per page) instead of ten rendered pages per call; a spreadsheet's every sheet comes as CSV with
+  `[sheet: …]` markers (cells in full, not the printed-page picture); a Word document (docx/doc/odt/rtf/hwp) comes as
+  plain text. Reading again with `pages` renders those pages as images — exactly as they look — and that, plus
+  slides (pptx and friends), is the only image path left. A scanned document with no text layer is detected and comes
+  as page images right away. Long text is cut at 150k characters with a pointer to page images. No new dependency:
+  LibreOffice does the extraction (the PDF's pages are imported into Draw and their shapes' text gathered).
+
+- **While a background subagent works, the main turn steps aside.** After handing out background `task` calls the
+  agent finishes its turn instead of polling the `tasks` tool and holding the turn open — a step that called nothing
+  but `tasks` while everything is still running ends the turn (noted in the conversation), so your next message runs
+  at once as its own turn (and can spawn more parallel subagents) instead of queueing behind the wait. Each report
+  arrives as its own turn on its own, and reports that land within a few seconds of each other ride one turn
+  together instead of waking one each. Session switching cancels a scheduled report turn with the rest.
+
 ## 0.7.37 — 2026-11-27
 
 ### Changed

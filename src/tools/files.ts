@@ -1,15 +1,17 @@
 import { readFile, writeFile, stat, mkdir } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, relative, isAbsolute, sep } from 'node:path';
+import { basename, dirname, extname, join, relative, isAbsolute, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { tool } from 'ai';
 import { z } from 'zod';
 import { createTwoFilesPatch } from 'diff';
 import { type ToolContext, resolvePath, displayPath } from './context.js';
-import { MAX_PAGES, fileKind, loadImage, parsePages, renderPages } from './render.js';
+import { MAX_PAGES, TEXT_FIRST, fileKind, loadImage, parsePages, renderPages, extractText } from './render.js';
 
 const MAX_LINES = 2000;
 const MAX_LINE_LENGTH = 2000;
+/** Cap on a document's extracted text: past it, page images are the way to read on. */
+const MAX_DOC_TEXT_CHARS = 150_000;
 
 async function mtime(path: string): Promise<number> {
   return (await stat(path)).mtimeMs;
@@ -74,10 +76,34 @@ async function readVisual(ctx: ToolContext, abs: string, kind: 'image' | 'docume
     ctx.showImages(`Image ${rel}:`, [await loadImage(abs)]);
     return `${rel} is shown to you as an image in the next message.`;
   }
+  // Text first: the whole document in one result, no 10-pages-per-call splitting (an explicit `pages` asks for images).
+  if (!pages && TEXT_FIRST.has(extname(abs).toLowerCase())) {
+    const t = await extractText(abs, signal);
+    const body = t.text.trim();
+    if (body) {
+      const pdf = extname(abs).toLowerCase() === '.pdf';
+      const head =
+        pdf && t.chunks > 1
+          ? `${rel}: the text of all ${t.chunks} pages`
+          : t.chunks > 1
+            ? `${rel}: the text of ${t.chunks} sheets`
+            : `${rel}: the text of the document`;
+      const cut = body.length > MAX_DOC_TEXT_CHARS ? `${body.slice(0, MAX_DOC_TEXT_CHARS)}\n\n(…the text was cut at ${MAX_DOC_TEXT_CHARS.toLocaleString()} characters; use page ranges to see the rest as images)` : '';
+      const tail = pdf ? ' Layout, tables and pictures are not in this text — read it again with pages ("3", "11-20") to see pages rendered as images.' : '';
+      return `${head}:\n\n${cut || body}${tail}`;
+    }
+    // A scan (no text layer): the images are what is readable.
+    return renderAsImages(ctx, abs, rel, pages, signal);
+  }
+  return renderAsImages(ctx, abs, rel, pages, signal);
+}
+
+/** Renders the requested pages, attaches them, and returns the text note about what was shown. */
+async function renderAsImages(ctx: ToolContext, abs: string, rel: string, pages: string | undefined, signal?: AbortSignal): Promise<string> {
   const r = await renderPages(abs, parsePages(pages), signal);
   if (!r.images.length) return `${rel} has ${r.total} page${r.total === 1 ? '' : 's'}; there is nothing at ${pages}.`;
   const span = r.first === r.last ? `page ${r.first}` : `pages ${r.first}-${r.last}`;
-  ctx.showImages(`${rel}, ${span} of ${r.total}, rendered as they look (in order):`, r.images);
+  ctx.showImages!(`${rel}, ${span} of ${r.total}, rendered as they look (in order):`, r.images);
   const more = r.last < r.total ? ` Read pages "${r.last + 1}-${Math.min(r.total, r.last + MAX_PAGES)}" for the next ones.` : '';
   return `Rendered ${rel}: ${span} of ${r.total}, shown to you as images in the next message.${more}`;
 }
@@ -126,9 +152,11 @@ export function fileTools(ctx: ToolContext) {
       description:
         'Read a file from the local filesystem. Text files: lines prefixed with line numbers (cat -n format), up to ' +
         `${MAX_LINES} lines by default; use offset/limit for large files. Always read a file before editing it. ` +
-        'Images (png, jpg, gif, webp) are shown to you as they are. Documents (pptx/ppt/key/odp slides, pdf, docx/doc/odt, ' +
-        `xlsx/xls/ods) are rendered page by page as images, exactly as they look — text drawn over pictures, charts and layout included — ` +
-        `up to ${MAX_PAGES} pages per call; use pages ("11-20") for more. Use this instead of unzipping office files or extracting their XML.`,
+        'Images (png, jpg, gif, webp) are shown to you as they are. Documents (pdf, docx/doc/odt, xlsx/xls/ods, ' +
+        `pptx/ppt/key/odp) are read as text first — the whole document at once, page or sheet markers included; ` +
+        'read again with pages ("11-20") to see pages rendered as images exactly as they look (layout, tables, pictures), ' +
+        `up to ${MAX_PAGES} pages per call. A scanned document (no text layer) comes as page images right away. ` +
+        'Use this instead of unzipping office files or extracting their XML.',
       inputSchema: z.object({
         path: z.string().describe('Absolute path or path relative to the working directory'),
         offset: z.number().int().min(1).optional().describe('Text files: 1-based line number to start from'),

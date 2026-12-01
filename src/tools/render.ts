@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -19,6 +19,12 @@ export const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg'
 const PAGED = new Set(['.pptx', '.ppt', '.pps', '.ppsx', '.pptm', '.potx', '.odp', '.key', '.pdf', '.odg', '.vsdx']);
 /** Text documents and spreadsheets: converted to PDF first, so pages look as they print. */
 const FLOWING = new Set(['.docx', '.doc', '.docm', '.odt', '.rtf', '.xlsx', '.xls', '.xlsm', '.ods', '.hwp']);
+/** Word-ish documents whose text LibreOffice exports directly (the layout stays image-only). */
+const WORD_TEXT = new Set(['.docx', '.doc', '.docm', '.odt', '.rtf', '.hwp']);
+/** Spreadsheets: exported as CSV, one file per sheet. */
+const SPREADSHEET = new Set(['.xlsx', '.xls', '.xlsm', '.ods']);
+/** Document types whose text is extracted first; pages are rendered as images only on request (or on failure). */
+export const TEXT_FIRST = new Set(['.pdf', ...WORD_TEXT, ...SPREADSHEET]);
 
 export type FileKind = 'image' | 'document' | 'text';
 
@@ -135,6 +141,63 @@ def export_pages(*args):
 g_exportedScripts = (export_pages,)
 `;
 
+// As MACRO, but exports the TEXT of a paged document (a PDF imported into Draw) instead of images: one "PAGE i"
+// block per page, gathered from the page's shapes (groups are walked recursively). Empty pages (a scanned PDF)
+// simply produce nothing, which the caller treats as "no text layer".
+const TEXT_MACRO = `import io, os, uno
+from com.sun.star.beans import PropertyValue
+
+def _p(name, value):
+    p = PropertyValue()
+    p.Name = name
+    p.Value = value
+    return p
+
+def _shape_text(shape, out):
+    # A group shape has Count/getByIndex but no text of its own; a text shape has getString.
+    if hasattr(shape, 'getCount') and hasattr(shape, 'getByIndex'):
+        for i in range(shape.getCount()):
+            _shape_text(shape.getByIndex(i), out)
+        return
+    if hasattr(shape, 'getString'):
+        t = shape.getString()
+        if t.strip():
+            out.append(t)
+
+def export_text(*args):
+    src, out = os.environ['TESSERA_SRC'], os.environ['TESSERA_OUT']
+    desktop = XSCRIPTCONTEXT.getDesktop()
+    log = io.open(os.path.join(out, 'text.txt'), 'w', encoding='utf-8')
+    doc = None
+    try:
+        doc = desktop.loadComponentFromURL(uno.systemPathToFileUrl(src), '_blank', 0, (_p('Hidden', True), _p('ReadOnly', True)))
+        if doc is None or not hasattr(doc, 'getDrawPages'):
+            raise Exception('not a paged document')
+        pages = doc.getDrawPages()
+        count = pages.getCount()
+        log.write('COUNT %d\\n' % count)
+        for i in range(count):
+            out = []
+            page = pages.getByIndex(i)
+            for j in range(page.Count):
+                _shape_text(page.getByIndex(j), out)
+            log.write(u'PAGE %d\\n' % (i + 1))
+            log.write(u'\\n'.join(out))
+            log.write(u'\\n')
+    except Exception as e:
+        log.write(u'ERROR %s\\n' % e)
+    finally:
+        log.close()
+        try:
+            if doc is not None:
+                doc.close(True)
+        except Exception:
+            pass
+        desktop.terminate()
+
+g_exportedScripts = (export_text,)
+`;
+
 function runSoffice(soffice: string, args: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(soffice, args, { env, stdio: 'ignore' });
@@ -192,6 +255,69 @@ export async function renderPages(abs: string, range: { first: number; last: num
     const paths = [...log.matchAll(/^PAGE \d+ (.+)$/gm)].map((m) => m[1]!);
     const images = await Promise.all(paths.map(async (p) => ({ data: (await readFile(p)).toString('base64'), mediaType: 'image/png' })));
     return { total, first: range.first, last: range.first + images.length - 1, images };
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
+export interface ExtractedText {
+  /** Chunk count behind the text: PDF pages, or spreadsheet sheets (1 for a word-like document). */
+  chunks: number;
+  text: string;
+}
+
+/** Natural sort (Sheet2 before Sheet10), so per-sheet CSV files come back in spreadsheet order. */
+function bySheetName(a: string, b: string): number {
+  return a.replace(/(\d+)/g, (d) => d.padStart(10, '0')).localeCompare(b.replace(/(\d+)/g, (d) => d.padStart(10, '0')));
+}
+
+/**
+ * The text of a document, extracted with LibreOffice (which is present whenever rendering is): word-like documents
+ * become plain text, spreadsheets export one CSV per sheet (cells in full, unlike the printed-page rendering), and a
+ * PDF is imported page by page into Draw and the pages' text gathered — a scanned PDF has none, and the caller then
+ * falls back to rendering the pages as images. Throws when even this fails; the caller falls back to images.
+ */
+export async function extractText(abs: string, signal?: AbortSignal): Promise<ExtractedText> {
+  const soffice = await findSoffice();
+  if (!soffice) throw new Error(NO_LIBREOFFICE);
+  const ext = extname(abs).toLowerCase();
+  const work = await mkdtemp(join(tmpdir(), 'tessera-text-'));
+  try {
+    const profile = join(work, 'profile');
+    await mkdir(join(profile, 'user', 'Scripts', 'python'), { recursive: true });
+    const base = ['--headless', '--invisible', '--norestore', '--nolockcheck', `-env:UserInstallation=${pathToFileURL(profile).href}`];
+    if (ext === '.pdf') {
+      await writeFile(join(profile, 'user', 'Scripts', 'python', 'tessera_text.py'), TEXT_MACRO);
+      const out = join(work, 'out');
+      await mkdir(out);
+      await runSoffice(soffice, [...base, 'vnd.sun.star.script:tessera_text.py$export_text?language=Python&location=user'], { ...process.env, TESSERA_SRC: abs, TESSERA_OUT: out }, signal);
+      const log = existsSync(join(out, 'text.txt')) ? await readFile(join(out, 'text.txt'), 'utf8') : '';
+      const error = /^ERROR (.*)$/m.exec(log)?.[1];
+      const total = Number(/^COUNT (\d+)$/m.exec(log)?.[1] ?? NaN);
+      if (Number.isNaN(total)) throw new Error(`LibreOffice could not open ${basename(abs)}${error ? `: ${error}` : ''}.`);
+      // One block per page: the log is "COUNT n" then "PAGE i\n<the page's text>", repeated.
+      const parts = log.split(/^PAGE (\d+)\n/m);
+      const text = [];
+      for (let k = 1; k < parts.length; k += 2) text.push(`[page ${parts[k]}]\n${parts[k + 1]!.trimEnd()}`);
+      return { chunks: total, text: text.join('\n\n') };
+    }
+    if (SPREADSHEET.has(ext)) {
+      // Token -1: export every sheet, each to `<stem>-<sheet>.csv` (LibreOffice 7.2+).
+      await runSoffice(soffice, [...base, '--convert-to', 'csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,true,false,false,-1', '--outdir', work, abs], process.env, signal);
+      const stem = basename(abs).replace(/\.[^.]+$/, '');
+      const files = (await readdir(work)).filter((f) => f.startsWith(stem) && f.endsWith('.csv')).sort(bySheetName);
+      if (!files.length) throw new Error(`LibreOffice could not convert ${basename(abs)} to CSV.`);
+      const parts: string[] = [];
+      for (const f of files) {
+        const sheet = f.slice(stem.length + 1, -'.csv'.length) || 'sheet';
+        parts.push(`[sheet: ${sheet}]\n${(await readFile(join(work, f), 'utf8')).trimEnd()}`);
+      }
+      return { chunks: files.length, text: parts.join('\n\n') };
+    }
+    await runSoffice(soffice, [...base, '--convert-to', 'txt:Text (encoded):UTF8', '--outdir', work, abs], process.env, signal);
+    const file = join(work, basename(abs).replace(/\.[^.]+$/, '') + '.txt');
+    if (!existsSync(file)) throw new Error(`LibreOffice could not convert ${basename(abs)} to text.`);
+    return { chunks: 1, text: await readFile(file, 'utf8') };
   } finally {
     await rm(work, { recursive: true, force: true });
   }
