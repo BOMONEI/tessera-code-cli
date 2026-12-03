@@ -122,8 +122,9 @@ export interface App {
   close(): Promise<void>;
 }
 
-/** How long a turn waits for MCP servers that are still connecting (exa usually connects in ~0.6 s). */
-const MCP_TURN_WAIT_MS = 1500;
+/** How long a turn waits for MCP servers that are still connecting (exa usually connects in ~0.6-0.75 s; measured
+ *  750 ms for both built-ins). 800 ms covers the usual case; a slower server just joins from the next prompt. */
+const MCP_TURN_WAIT_MS = 800;
 
 /** The prompt an auto-turn runs with when a background subagent's report arrives (its text comes as context). */
 const AUTO_TURN_PROMPT =

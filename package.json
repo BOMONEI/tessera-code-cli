@@ -1,6 +1,6 @@
 {
   "name": "tessera-code",
-  "version": "0.7.39",
+  "version": "0.7.40",
   "description": "CLI coding agent powered by OpenCode Go",
   "scripts": {
     "dev": "tsx --tsconfig tsconfig.json src/cli.ts",

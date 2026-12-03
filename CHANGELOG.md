@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.40 — 2026-12-01
+
+### Changed
+- A session's first turn waits for the MCP servers for 800 ms now (was 1.5 s). Both built-ins (exa,
+  parallel-search) measure ~750 ms, so the usual case is covered; a slower server just joins from the next prompt
+  with the existing note. Typing a prompt right at startup starts the request up to 0.7 s sooner.
+
 ## 0.7.39 — 2026-12-01
 
 ### Fixed
