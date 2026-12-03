@@ -8,7 +8,7 @@ import { providerDef, providerKey, setProviderSettings, unknownProviderWarnings 
 import { PermissionManager, type PermissionMode, type PromptFn } from './permissions.js';
 import { Agent } from './agent/agent.js';
 import { MissingProviderKeyError, NonZdrModelError } from './providers/index.js';
-import { warmUp } from './providers/net.js';
+import { closePool, warmUp } from './providers/net.js';
 import { buildSystemPrompt } from './agent/prompt.js';
 import { SessionStore, type Checkpoint, type SessionState } from './session/store.js';
 import { Checkpoints, type RewindMode, type RewindResult } from './session/checkpoints.js';
@@ -660,6 +660,9 @@ export async function createApp(opts: AppOptions): Promise<App> {
       const mcp = await Promise.race([mcpConnecting, new Promise<undefined>((resolve) => setTimeout(resolve, 200))]);
       if (mcp) await mcp.close();
       else void mcpConnecting.then((m) => m.close());
+      // The keep-alive pool must not hold the process open after the work is done (a one-shot -p run waits for
+      // the sockets' 60 s idle timeout otherwise).
+      await Promise.race([closePool(), new Promise<void>((resolve) => setTimeout(resolve, 1_000).unref())]);
     },
   };
   // Sessions untouched for longer than the retention window go away at startup (sessionRetentionDays in config;

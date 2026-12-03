@@ -114,11 +114,17 @@ program
     try {
       if (opts.print) {
         await runPrint(app, prompt!);
+        await app.close();
+        // Don't linger for background work (the API's keep-alive pool, a title generation still streaming): the
+        // session is already persisted (run() syncs and saves state before returning).
+        process.exit(process.exitCode ?? 0);
       } else if (opts.repl || !process.stdin.isTTY) {
         const { Repl } = await import('./ui/repl.js');
         const repl = new Repl(app);
         ask = (req) => Repl.ask(repl.readline, req);
         await repl.start(pickSession ? '/resume' : prompt);
+        await app.close();
+        process.exit(process.exitCode ?? 0); // as -p: the session is persisted, nothing holds the shell
       } else {
         ask = (req) => (bridge.ask ? bridge.ask(req) : Promise.resolve('deny'));
         const [react, { render }, { TuiRoot }] = await tui!;

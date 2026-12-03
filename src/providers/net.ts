@@ -37,6 +37,14 @@ export const apiFetch: typeof fetch = async (input, init) => {
   }
 };
 
+/** Closes the pooled connections, so a one-shot run (-p, --repl) does not outlive its work waiting for
+ *  keep-alive sockets to close (the pool holds them for 60 s). */
+export async function closePool(): Promise<void> {
+  const p = pool;
+  pool = undefined;
+  if (p) await p.then(({ agent }) => agent.close()).catch(() => {});
+}
+
 /**
  * Whether an error is a transport failure (the connection dropped, or died before the first byte) rather than
  * an application error: retried on the SAME model, never a different one.

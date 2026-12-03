@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.39 — 2026-12-01
+
+### Fixed
+- **A one-shot run no longer outlives its work by ~13 seconds.** `-p` and `--repl` finished their turn in ~2.5 s and
+  then hung around until the API's keep-alive socket closed (the undici pool holds connections for 60 s; a first
+  turn's still-streaming title generation made it worse) — measured 16.3 s wall for a 2.5 s job. Both paths now
+  close the MCP connections and the connection pool (`app.close()`) and exit; the session is already persisted in
+  `run()`'s cleanup (verified: summary and state are on disk before the exit). The TUI path already exited this
+  way. One-shot runs measured 16.3 s → 4.2 s.
+
 ## 0.7.38 — 2026-12-01
 
 ### Changed

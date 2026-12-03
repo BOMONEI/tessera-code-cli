@@ -173,10 +173,12 @@ paths outside the project and `.git`/`.tessera` are never attached. In `--repl` 
 The agent's `read` tool looks at files the way you see them:
 
 - **Images** (png, jpg, gif, webp) are shown to the model as images.
-- **Documents** are rendered page by page as images: slides (pptx, ppt, key, odp), PDFs, Word (docx, doc, odt, rtf) and
-  Excel (xlsx, xls, ods). Pictures, text drawn over pictures, charts and layout come through as they look, instead
-  of the model unzipping the file and guessing from its XML. Up to 10 pages per read; the model asks for more with a
-  range (`pages: "11-20"`). One page counts as about 1.5k tokens of context.
+- **Documents** are read as text first: a PDF's full text (one `[page n]` block per page), a spreadsheet's every sheet
+  as CSV (`[sheet: …]` markers), a Word document's plain text — the whole document in one result, no 10-pages-per-call
+  splitting. Reading again with a range (`pages: "11-20"`) renders those pages as images instead: exactly as they look
+  (layout, tables, pictures, text drawn over pictures), up to 10 pages per call — that is also the only way to see
+  slides (pptx, ppt, key, odp), which are always rendered. A scanned document with no text layer comes as page images
+  right away. One rendered page counts as about 1.5k tokens of context.
 
 Rendering uses [LibreOffice](https://www.libreoffice.org) (free), only when a document is read; install it once
 (`brew install --cask libreoffice`, or `apt install libreoffice-impress libreoffice-writer libreoffice-calc`), or point
