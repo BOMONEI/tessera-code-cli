@@ -25,7 +25,7 @@ import { modelIsZdr } from '../../providers/catalog.js';
 import type { SubagentProgress } from '../../tools/task.js';
 import type { WhatsNew } from '../../changelog.js';
 import { Input, inputRows as inputRowsOf, visibleCaret } from './Input.js';
-import { applyCompletion, applyPathCompletion, complete, enterAction, pathTokenAt, type CommandInfo, type CompletionItem, type PathCycle } from '../completion.js';
+import { applyCompletion, applyPathCompletion, complete, enterAction, fsPathCandidates, pathTokenAt, splitFsToken, type CommandInfo, type CompletionItem, type PathCycle } from '../completion.js';
 import { VERSION } from '../../version.js';
 import { suggestFiles } from '../../agent/attachments.js';
 import { HistoryView, KeyPrompt, PermissionPrompt, Picker, isExpandable, middleEllipsis, type HistoryItem, type NewHistoryItem } from './components.js';
@@ -1078,6 +1078,21 @@ export function TuiApp({
     if (key.tab) {
       const at = pathTokenAt(input, cursor);
       if (at) {
+        // Outside the project ("~/Docu", "/etc/mo"): list the real directory instead of the project file list.
+        if (at.token.startsWith('~') || at.token.startsWith('/')) {
+          void (async () => {
+            const { dir, prefix, display } = splitFsToken(at.token);
+            const names = await fsPathCandidates(dir, prefix);
+            if (!names.length) return;
+            const cands = names.map((n) => display + n);
+            const r = applyPathCompletion(input, cursor, at, cands, pathCycleRef.current);
+            if (r) {
+              pathCycleRef.current = r.cycle;
+              setInput(r.value, r.cursor);
+            }
+          })();
+          return;
+        }
         const r = applyPathCompletion(input, cursor, at, suggestFiles(core.ctx.cwd, at.token.replace(/^\.\//, ''), 30), pathCycleRef.current);
         if (r) {
           pathCycleRef.current = r.cycle;

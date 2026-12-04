@@ -3,7 +3,7 @@ import { stdin, stdout } from 'node:process';
 import type { App } from '../app.js';
 import type { Decision, PermissionRequest } from '../permissions.js';
 import { loadCommands, runCommand, type CommandResult } from '../commands.js';
-import { complete, pathTokenAt } from './completion.js';
+import { complete, fsPathCandidates, pathTokenAt, splitFsToken } from './completion.js';
 import { iconAnsi } from './logo.js';
 import { VERSION } from '../version.js';
 import { suggestFiles } from '../agent/attachments.js';
@@ -31,9 +31,17 @@ export class Repl {
           // Shell-style TAB on a path token (src/to| -> src/tools/): readline inserts the common prefix, then cycles.
           const at = pathTokenAt(line, line.length);
           if (at) {
-            const rel = at.token.replace(/^\.\//, '');
-            const matches = suggestFiles(app.ctx.cwd, rel, 30).filter((f) => f.startsWith(rel)).map((f) => (at.token.startsWith('./') ? './' + f : f));
-            if (matches.length) return [matches, at.token];
+            // Outside the project ("~/Docu", "/etc/mo"): list the real directory instead of the project file list.
+            if (at.token.startsWith('~') || at.token.startsWith('/')) {
+              const { dir, prefix, display } = splitFsToken(at.token);
+              const names = await fsPathCandidates(dir, prefix);
+              const matches = names.map((n) => display + n);
+              if (matches.length) return [matches, at.token];
+            } else {
+              const rel = at.token.replace(/^\.\//, '');
+              const matches = suggestFiles(app.ctx.cwd, rel, 30).filter((f) => f.startsWith(rel)).map((f) => (at.token.startsWith('./') ? './' + f : f));
+              if (matches.length) return [matches, at.token];
+            }
           }
           return [[], line];
         } catch {

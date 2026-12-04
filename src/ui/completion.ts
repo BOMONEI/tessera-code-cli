@@ -1,4 +1,6 @@
-import { basename } from 'node:path';
+import { basename, dirname } from 'node:path';
+import { readdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
 
 /** One completion candidate. `value` replaces the text between `start` and `end` of the completion. */
 export interface CompletionItem {
@@ -154,7 +156,8 @@ export function applyCompletion(input: string, c: Completion, item: CompletionIt
 
 /** The path-shaped word at the cursor for shell-style TAB completion: a token containing "/", or starting with
  *  "./" or "../". Never a leading "/" at the input's start (that is a command), never "@" or "!" (those menus own
- *  it), and never an absolute or "~/" path — attachments refuse anything outside the project anyway. */
+ *  it). Project-relative, absolute and "~/" paths all qualify; reading outside the project still asks for
+ *  permission, as the read tool always has. */
 export function pathTokenAt(input: string, cursor: number): { start: number; token: string } | undefined {
   const before = input.slice(0, cursor);
   if (before.includes('\n')) return undefined; // one line at a time, like the menus
@@ -165,8 +168,32 @@ export function pathTokenAt(input: string, cursor: number): { start: number; tok
   const start = before.length - token.length;
   if (start === 0 && token.startsWith('/')) return undefined; // a leading slash is a command
   if (token.startsWith('@') || token.startsWith('!')) return undefined;
-  if (token.startsWith('/') || token.startsWith('~/')) return undefined; // outside the project
   return { start, token };
+}
+
+/** Splits a filesystem-style token ("~/Docu", "/etc/mo") into the directory to list and the basename prefix,
+ *  keeping the "~" style for display: candidates come back in the same shape as the token ("~/Documents/…"). */
+export function splitFsToken(token: string, home = homedir()): { dir: string; prefix: string; display: string } {
+  const tilde = token.startsWith('~');
+  const expanded = tilde ? home + token.slice(1) : token;
+  const cut = expanded.endsWith('/') ? expanded.length : expanded.lastIndexOf('/') + 1;
+  const dir = expanded.slice(0, cut) || '/';
+  const display = tilde ? '~' + dir.slice(home.length) : dir;
+  return { dir, prefix: expanded.slice(cut), display };
+}
+
+/** The directory's entries matching `prefix` (hidden ones only when asked for), directories with a "/" suffix. */
+export async function fsPathCandidates(dir: string, prefix: string): Promise<string[]> {
+  try {
+    const ents = await readdir(dir, { withFileTypes: true });
+    return ents
+      .filter((e) => (e.name.startsWith('.') ? prefix.startsWith('.') : true) && e.name.startsWith(prefix))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .slice(0, 30)
+      .map((e) => (e.isDirectory() ? e.name + '/' : e.name));
+  } catch {
+    return []; // unreadable or missing: nothing to complete
+  }
 }
 
 /** A TAB cycle through one token's candidates; a repeated TAB moves on while the user has not edited it. */

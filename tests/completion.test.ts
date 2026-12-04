@@ -1,5 +1,8 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { applyCompletion, applyPathCompletion, complete, pathTokenAt, rank, type CompletionSources } from '../src/ui/completion.js';
+import { applyCompletion, applyPathCompletion, complete, fsPathCandidates, pathTokenAt, rank, splitFsToken, type CompletionSources } from '../src/ui/completion.js';
 
 const src: CompletionSources = {
   commands: [
@@ -92,8 +95,8 @@ describe('shell-style path TAB completion', () => {
 
   it('never claims a command, a mention, a shell line or a path outside the project', () => {
     expect(pathTokenAt('/mod', 4)).toBeUndefined(); // a leading slash is a command
-    expect(pathTokenAt('run /tmp/x', 10)).toBeUndefined(); // absolute
-    expect(pathTokenAt('use ~/x', 7)).toBeUndefined();
+    expect(pathTokenAt('run /tmp/x', 10)).toEqual({ start: 4, token: '/tmp/x' }); // absolute mid-input completes
+    expect(pathTokenAt('use ~/x', 7)).toEqual({ start: 4, token: '~/x' });
     expect(pathTokenAt('see @src/', 9)).toBeUndefined(); // the @ file menu owns it
     expect(pathTokenAt('!ls src', 7)).toBeUndefined(); // shell lines own it
     expect(pathTokenAt('plain words', 11)).toBeUndefined(); // no slash
@@ -117,5 +120,41 @@ describe('shell-style path TAB completion', () => {
     expect(dot.value).toBe('x ./src/app.ts');
     // Nothing matching the strict prefix: the tab does nothing (no fuzzy guessing).
     expect(applyPathCompletion('x src/zz', 8, { start: 2, token: 'src/zz' }, ['src/app.ts'])).toBeUndefined();
+  });
+});
+
+describe('fs-style path completion (~/ and absolute)', () => {
+  it('splits the token into directory, basename prefix and its "~" display shape', () => {
+    const home = os.homedir();
+    expect(splitFsToken('~/Docu')).toEqual({ dir: home + '/', prefix: 'Docu', display: '~/' });
+    expect(splitFsToken('~/')).toEqual({ dir: home + '/', prefix: '', display: '~/' });
+    expect(splitFsToken('/tmp/mo')).toEqual({ dir: '/tmp/', prefix: 'mo', display: '/tmp/' });
+  });
+
+  it('lists the real directory: entries match the prefix, directories carry a "/", hidden only when asked', async () => {
+    const dir = await mkdtemp(join(os.tmpdir(), 'tessera-path-'));
+    await mkdir(join(dir, 'sub'), { recursive: true });
+    await writeFile(join(dir, 'alpha.txt'), 'a');
+    await writeFile(join(dir, '.hidden'), 'h');
+    expect(await fsPathCandidates(dir, '')).toEqual(['alpha.txt', 'sub/']);
+    expect(await fsPathCandidates(dir, '.')).toEqual(['.hidden']);
+    expect(await fsPathCandidates(dir, 'alp')).toEqual(['alpha.txt']);
+    expect(await fsPathCandidates(join(dir, 'nope'), 'x')).toEqual([]); // missing dir: no candidates, no throw
+  });
+
+  it('completes a "~/"-style token without losing the tilde', async () => {
+    const home = os.homedir();
+    const dir = await mkdtemp(join(home, 'tessera-home-test-')); // inside home, so "~/" prefix works
+    try {
+      await writeFile(join(dir, 'note.txt'), 'n');
+      const name = basename(dir);
+      const token = '~/' + name.slice(0, 6);
+      const { dir: d, prefix, display } = splitFsToken(token);
+      const cands = (await fsPathCandidates(d, prefix)).map((n) => display + n);
+      const r = applyPathCompletion('~/' + name.slice(0, 6), 2 + name.slice(0, 6).length, { start: 0, token }, cands)!;
+      expect(r.value).toBe('~/' + name + '/');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

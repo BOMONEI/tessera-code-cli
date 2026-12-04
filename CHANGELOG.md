@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.43 — 2026-12-01
+
+### Changed
+- **Path TAB completion now covers `~/` and absolute paths too** (`이거 ~/Docu` + TAB → `~/Documents/`): the
+  directory is listed from the real filesystem (`readdir`, directories carry a `/` suffix, hidden entries only
+  when the typed prefix starts with a dot, 30 max), and the `~` style is kept in what is inserted. The same rules
+  as before apply otherwise — the common prefix first, then cycling, a leading `/` is still a command, and the
+  `/`, `@` and `!` menus win. Attachments stay unchanged (an outside-project file is not auto-attached; the read
+  tool still asks for permission). `--repl` gets the same completion.
+
+
 ## 0.7.42 — 2026-12-01
 
 ### Added
