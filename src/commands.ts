@@ -5,7 +5,7 @@ import type { App, AgentsMode } from './app.js';
 import { HOME_DIR, THINKING_LEVELS, type ThinkingLevel } from './config.js';
 import { GO_LIMITS, spendWindows } from './cost/ledger.js';
 import { isZdr, localModels, modelIsZdr, usableModels, type ModelInfo } from './providers/catalog.js';
-import { OPENCODE_GO, PROVIDERS, providerDef, providerIsZdr, providerKey, providerSettings, setProviderSettings, splitModelId } from './providers/registry.js';
+import { OPENCODE_GO, allProviderDefs, providerDef, providerIsZdr, providerKey, providerSettings, setProviderSettings, splitModelId } from './providers/registry.js';
 import { nonZdrWarning } from './app.js';
 import type { PermissionMode } from './permissions.js';
 import { SessionStore } from './session/store.js';
@@ -250,7 +250,7 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       const go = app.agent.apiKey ? ' · key set' : ' · no key';
       return [
         { value: OPENCODE_GO, hint: `OpenCode Go (default)${go}` },
-        ...PROVIDERS.map((p) => ({ value: p.id, hint: `${p.name}${p.local ? ' (local)' : providerKey(p.id) ? ' · key set' : ' · no key yet'}` })),
+        ...allProviderDefs().map((p) => ({ value: p.id, hint: `${p.name}${p.local ? ' (local)' : providerKey(p.id) ? ' · key set' : ' · no key yet'}` })),
       ];
     },
   },
@@ -445,7 +445,7 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       const counts = new Map<string, number>();
       for (const m of await pickableModels(app)) counts.set(m.provider ?? OPENCODE_GO, (counts.get(m.provider ?? OPENCODE_GO) ?? 0) + 1);
       const go = `${app.agent.apiKey ? '✓' : ' '} ${'opencode-go'.padEnd(14)} OpenCode Go (default)${''.padEnd(5)} ${app.agent.apiKey ? `key from ${app.apiKeySource}` : 'no key: /auth <key>'} · ZDR models only · ${counts.get(OPENCODE_GO) ?? 0} models`;
-      const rows = PROVIDERS.map((p) => {
+      const rows = allProviderDefs().map((p) => {
         const key = providerKey(p.id);
         const ready = p.local || key;
         const state = p.local ? `local (${providerSettings(p.id).baseURL ?? p.baseURL})` : key ? `key from ${key.source}` : `no key: /auth ${p.id} <key>`;
@@ -1137,7 +1137,7 @@ async function providerModelChoose(app: App, provider: string): Promise<CommandR
 
 /** Models that can be picked now: OpenCode Go's ZDR ones, connected providers' ones, and what local servers have. */
 async function pickableModels(app: App): Promise<ModelInfo[]> {
-  const local = (await Promise.all(PROVIDERS.filter((p) => p.local).map((p) => localModels(p.id)))).flat();
+  const local = (await Promise.all(allProviderDefs().filter((p) => p.local).map((p) => localModels(p.id)))).flat();
   const seen = new Set<string>();
   return [...usableModels(app.catalog), ...local].filter((m) => !seen.has(m.id) && seen.add(m.id));
 }

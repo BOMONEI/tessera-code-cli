@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HOME_DIR } from '../config.js';
-import { OPENCODE_GO, PROVIDERS, availableProviders, providerDef, providerIsZdr, providerSettings, splitModelId, type ConfiguredModel, type Protocol } from './registry.js';
+import { OPENCODE_GO, PROVIDERS, allProviderDefs, availableProviders, providerDef, providerIsZdr, providerSettings, splitModelId, type ConfiguredModel, type Protocol } from './registry.js';
 
 /** Which wire protocol a Go model speaks. */
 export type ApiFormat = 'chat' | 'messages' | 'responses';
@@ -140,7 +140,7 @@ export async function loadCatalog(opts: { refresh?: boolean } = {}): Promise<Mod
 
 /** Models listed under "providers": { "<id>": { "models": … } } in the config: "<provider>/<model>" and the limits set there. */
 function configuredModels(): Array<{ id: string; own: ConfiguredModel }> {
-  return PROVIDERS.flatMap((def) => {
+  return allProviderDefs().flatMap((def) => {
     const list = providerSettings(def.id).models ?? [];
     const entries = Array.isArray(list) ? list.map((id): [string, ConfiguredModel] => [id, {}]) : Object.entries(list);
     return entries.filter(([id]) => typeof id === 'string' && id.trim()).map(([id, own]) => ({ id: `${def.id}/${id.trim()}`, own: own ?? {} }));

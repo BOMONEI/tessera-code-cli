@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.45 — 2026-12-01
+
+### Added
+- **A provider name you make up works now, as a custom endpoint.** A `providers` entry that is not a built-in name
+  but carries a `baseURL` is used as an OpenAI-compatible endpoint as-is — key, address and `models` all from the
+  same entry (`"tessera": { "apiKey": "…", "baseURL": "https://gw.example/api/llm", "models": ["…"] }` →
+  `/model tessera/…`, and it shows in `/providers` and the `/model` argument menu). Custom endpoints are marked
+  non-ZDR unless the entry sets `"zdr": true`. A name without a `baseURL` is still ignored, but the warning now
+  says how to make it a custom endpoint.
+
+
 ## 0.7.44 — 2026-12-01
 
 ### Added

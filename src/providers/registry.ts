@@ -54,8 +54,24 @@ export const PROVIDERS: ProviderDef[] = [
   P('lmstudio', 'LM Studio (local)', 'chat', 'http://127.0.0.1:1234/v1', ['LMSTUDIO_API_KEY'], true),
 ];
 
+/** Custom providers: "providers" entries that are not built-ins but carry a "baseURL" — an OpenAI-compatible
+ *  (chat) endpoint of the user's, used as-is. Their key and models come from the same settings entry. */
+export function customProviderIds(): string[] {
+  return Object.keys(settings ?? {}).filter((id) => !PROVIDERS.some((p) => p.id === id) && Boolean(providerSettings(id).baseURL));
+}
+
+function customDef(id: string): ProviderDef {
+  const env = `CUSTOM_${id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
+  return { id, name: id, protocol: 'chat', baseURL: providerSettings(id).baseURL!, env: [env] };
+}
+
+/** Every provider def that can exist right now: the built-ins plus the config's custom endpoints. */
+export function allProviderDefs(): ProviderDef[] {
+  return [...PROVIDERS, ...customProviderIds().map(customDef)];
+}
+
 export function providerDef(id: string): ProviderDef | undefined {
-  return PROVIDERS.find((p) => p.id === id);
+  return PROVIDERS.find((p) => p.id === id) ?? (customProviderIds().includes(id) ? customDef(id) : undefined);
 }
 
 /** "openai/gpt-5" → { provider: "openai", model: "gpt-5" }; a bare or unknown prefix is an OpenCode Go model. */
@@ -117,7 +133,7 @@ export function providerIsZdr(id: string): boolean {
 
 /** Providers that can be used now: a key is set (config or env), or it runs locally. */
 export function availableProviders(env: NodeJS.ProcessEnv = process.env): ProviderDef[] {
-  return PROVIDERS.filter((p) => p.local || providerKey(p.id, env));
+  return allProviderDefs().filter((p) => p.local || providerKey(p.id, env));
 }
 
 /**
@@ -130,7 +146,11 @@ export function unknownProviderWarnings(configured: Record<string, unknown> | un
     .filter((id) => !providerDef(id))
     .map((id) => {
       const guess = PROVIDERS.find((p) => squash(p.id) === squash(id)) ?? PROVIDERS.find((p) => editDistance(squash(p.id), squash(id)) <= 2);
-      const hint = id === OPENCODE_GO ? ' (the OpenCode Go key is the top-level "apiKey")' : guess ? ` Did you mean "${guess.id}"?` : ' See /providers for the names.';
+      const hint = id === OPENCODE_GO
+        ? ' (the OpenCode Go key is the top-level "apiKey")'
+        : guess
+          ? ` Did you mean "${guess.id}"?`
+          : ' Add a "baseURL" to use it as a custom OpenAI-compatible endpoint; without one it is ignored. See /providers for the names.';
       return `Unknown provider "${id}" in "providers" (config.json), ignored.${hint}`;
     });
 }

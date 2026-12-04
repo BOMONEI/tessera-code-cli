@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateText } from 'ai';
 
-const { providerKey, providerIsZdr, setProviderSettings, splitModelId, availableProviders, unknownProviderWarnings } = await import('../src/providers/registry.js');
+const { providerKey, providerIsZdr, providerDef, setProviderSettings, splitModelId, availableProviders, unknownProviderWarnings } = await import('../src/providers/registry.js');
 const { parseCatalog, withConfiguredModels, findModel, isAllowedModel, modelIsZdr, usableModels, localModels } = await import('../src/providers/catalog.js');
 const { createModel, MissingProviderKeyError } = await import('../src/providers/index.js');
 const { GLOBAL_CONFIG, loadConfig } = await import('../src/config.js');
@@ -59,6 +59,28 @@ describe('unknown providers in the config', () => {
     expect(w[3]).toMatch(/top-level "apiKey"/);
     expect(w[4]).toMatch(/"whatever".*See \/providers/);
   });
+});
+
+describe('custom providers (a "baseURL" in "providers")', () => {
+  it('an unknown id with a baseURL is a working OpenAI-compatible provider', () => {
+    setProviderSettings({ tessera: { apiKey: 'tk-x', baseURL: 'https://gw.example/api/llm', models: ['mimo-v2.6-flash'] } });
+    expect(splitModelId('tessera/mimo-v2.6-flash')).toEqual({ provider: 'tessera', model: 'mimo-v2.6-flash' });
+    expect(providerDef('tessera')!.protocol).toBe('chat');
+    expect(unknownProviderWarnings({ tessera: { apiKey: 'tk-x', baseURL: 'https://gw.example/api/llm' } })).toEqual([]);
+    const cat = withConfiguredModels([]);
+    expect(cat.map((m) => m.id)).toContain('tessera/mimo-v2.6-flash');
+    expect(isAllowedModel({ id: 'tessera/mimo-v2.6-flash', provider: 'tessera' })).toBe(true);
+    expect(availableProviders().map((p) => p.id)).toContain('tessera');
+    expect(usableModels(cat).map((m) => m.id)).toContain('tessera/mimo-v2.6-flash');
+    expect(modelIsZdr({ id: 'tessera/mimo-v2.6-flash', provider: 'tessera' })).toBe(false); // non-ZDR unless "zdr": true
+  });
+
+  it('without a baseURL it stays unknown and is warned about', () => {
+    setProviderSettings({});
+    expect(unknownProviderWarnings({ tessera: {} })[0]).toMatch(/Add a "baseURL"/);
+    expect(splitModelId('tessera/mimo')).toEqual({ provider: 'opencode-go', model: 'tessera/mimo' });
+  });
+
 });
 
 describe('catalog', () => {
@@ -164,6 +186,15 @@ describe('requests to another provider', () => {
     expect((await generateText({ model, prompt: 'hi' })).text).toBe('hello');
     expect(seen.at(-1)!.body.model).toBe('qwen3:8b');
     expect(seen.at(-1)!.body.provider).toBeUndefined();
+  });
+
+  it('a custom provider (an unknown id with a baseURL) sends the chat request there with its key', async () => {
+    setProviderSettings({ tessera: { apiKey: 'tk-x', baseURL: base, models: ['mimo-v2.6-flash'] } });
+    const model = createModel(findModel([], 'tessera/mimo-v2.6-flash'), { apiKey: 'go-key', sessionId: 's' });
+    expect((await generateText({ model, prompt: 'hi' })).text).toBe('hello');
+    expect(seen.at(-1)!.path).toBe('/v1/chat/completions');
+    expect(seen.at(-1)!.auth).toBe('Bearer tk-x');
+    expect(seen.at(-1)!.body.model).toBe('mimo-v2.6-flash');
   });
 });
 
