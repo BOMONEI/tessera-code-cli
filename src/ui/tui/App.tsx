@@ -390,6 +390,12 @@ export function TuiApp({
   const historyRef = useRef<string[]>([]);
   // Where a shell-style TAB path cycle stands (src/to| -> src/tools/, TAB again moves on).
   const pathCycleRef = useRef<PathCycle | undefined>(undefined);
+  // The path TAB's candidate strip under the input: the matches and which one is inserted now. `for` is the input
+  // value it was computed for — typing (any other change) clears it.
+  const [pathHint, setPathHint] = useState<{ for: string; items: string[]; index: number } | undefined>();
+  useEffect(() => {
+    if (pathHint && pathHint.for !== input) setPathHint(undefined);
+  }, [input, pathHint]);
   // Completion menu for the token at the cursor: /commands and their arguments, @files, earlier !commands.
   const [menuIndex, setMenuIndexState] = useState(0);
   // Whether the highlighted item was picked with the arrows (enter then runs it) rather than just shown first.
@@ -1088,16 +1094,20 @@ export function TuiApp({
             const r = applyPathCompletion(input, cursor, at, cands, pathCycleRef.current);
             if (r) {
               pathCycleRef.current = r.cycle;
+              const inserted = r.value.slice(at.start, r.cursor);
+              setPathHint({ for: r.value, items: r.cycle.items, index: Math.max(0, r.cycle.items.indexOf(inserted)) });
               setInput(r.value, r.cursor);
-            }
+            } else setPathHint(undefined);
           })();
           return;
         }
         const r = applyPathCompletion(input, cursor, at, suggestFiles(core.ctx.cwd, at.token.replace(/^\.\//, ''), 30), pathCycleRef.current);
         if (r) {
           pathCycleRef.current = r.cycle;
-          return setInput(r.value, r.cursor);
-        }
+          const inserted = r.value.slice(at.start, r.cursor);
+          setPathHint({ for: r.value, items: r.cycle.items, index: Math.max(0, r.cycle.items.indexOf(inserted)) });
+          setInput(r.value, r.cursor);
+        } else setPathHint(undefined);
       }
     }
     if (key.escape && abortRef.current) {
@@ -1474,6 +1484,19 @@ export function TuiApp({
             </>
           )}
         </Box>
+        {pathHint && !menu && !overlay && pathHint.items.length > 1 ? (
+          <Box paddingLeft={3}>
+            <Text wrap="truncate">
+              {pathHint.items.slice(0, 6).map((item, i) => (
+                <Text key={item} color={i === pathHint.index ? 'cyan' : undefined} dimColor={i !== pathHint.index}>
+                  {i === pathHint.index ? ` ${item} ` : `${item}`}
+                  {i < Math.min(pathHint.items.length, 6) - 1 ? ' · ' : ''}
+                </Text>
+              ))}
+              {pathHint.items.length > 6 ? <Text dimColor> · +{pathHint.items.length - 6}</Text> : null}
+            </Text>
+          </Box>
+        ) : null}
         {subagentView !== undefined && subagents.length ? (
           <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1} marginTop={1}>
             {(() => {

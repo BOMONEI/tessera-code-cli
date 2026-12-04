@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.44 — 2026-12-01
+
+### Added
+- **The path TAB's candidates show under the input while you cycle.** With two or more matches, one dim line
+  lists them (`src/app.ts · src/application.ts`, up to 6 then `· +N`) and the one inserted right now is
+  highlighted — it moves with every TAB, instead of the cycle being blind. One candidate shows nothing; the
+  `/` and `@` menus keep their own listing; the strip disappears as soon as the prompt is edited or sent.
+
+
 ## 0.7.43 — 2026-12-01
 
 ### Changed

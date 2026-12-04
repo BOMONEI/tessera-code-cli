@@ -103,7 +103,7 @@ TUI keys:
 | drag | select conversation text; it is copied when you let go (full screen) |
 | `ctrl+l` | clear the screen and redraw the conversation (if the terminal left stale frames behind) |
 | `/` | command menu with descriptions; after a command, its arguments (`/model`, `/mode`, `/think`, `/resume`, `/copy`). `enter` runs, `tab` completes |
-| `tab` | complete the path you are typing (`src/to` → `src/tools/`, common prefix first, then cycle the matches); `~/` and absolute paths complete too (the real directory is listed) — a leading `/` stays a command |
+| `tab` | complete the path you are typing (`src/to` → `src/tools/`, common prefix first, then cycle the matches — they are listed under the input as you cycle); `~/` and absolute paths complete too (the real directory is listed) — a leading `/` stays a command |
 | `@` | file picker (↑↓, tab/enter to insert) |
 | `ctrl+v` | attach the clipboard image (screenshots); dragging image files into the terminal attaches them too |
 | typing while the agent works | the message is delivered after the current step and steers the running turn (`↳`); if the turn was already answering, it runs next. `/` and `!` lines wait for the turn |
