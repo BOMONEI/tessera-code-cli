@@ -3,7 +3,7 @@ import { stdin, stdout } from 'node:process';
 import type { App } from '../app.js';
 import type { Decision, PermissionRequest } from '../permissions.js';
 import { loadCommands, runCommand, type CommandResult } from '../commands.js';
-import { complete } from './completion.js';
+import { complete, pathTokenAt } from './completion.js';
 import { iconAnsi } from './logo.js';
 import { VERSION } from '../version.js';
 import { suggestFiles } from '../agent/attachments.js';
@@ -27,7 +27,15 @@ export class Repl {
           const name = /^\/(\S+)\s/.exec(line)?.[1];
           const args = name ? ((await commands.find((c) => c.name === name)?.suggest?.(app)) ?? []) : [];
           const c = complete(line, line.length, { commands, args: () => args, files: (q) => suggestFiles(app.ctx.cwd, q, 20), history: [] });
-          return c ? [c.items.map((i) => i.value), line.slice(c.start)] : [[], line];
+          if (c) return [c.items.map((i) => i.value), line.slice(c.start)];
+          // Shell-style TAB on a path token (src/to| -> src/tools/): readline inserts the common prefix, then cycles.
+          const at = pathTokenAt(line, line.length);
+          if (at) {
+            const rel = at.token.replace(/^\.\//, '');
+            const matches = suggestFiles(app.ctx.cwd, rel, 30).filter((f) => f.startsWith(rel)).map((f) => (at.token.startsWith('./') ? './' + f : f));
+            if (matches.length) return [matches, at.token];
+          }
+          return [[], line];
         } catch {
           return [[], line];
         }

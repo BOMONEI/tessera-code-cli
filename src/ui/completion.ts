@@ -151,3 +151,57 @@ export function applyCompletion(input: string, c: Completion, item: CompletionIt
   const text = item.value + (spaced ? ' ' : '');
   return { value: input.slice(0, c.start) + text + rest, cursor: c.start + text.length };
 }
+
+/** The path-shaped word at the cursor for shell-style TAB completion: a token containing "/", or starting with
+ *  "./" or "../". Never a leading "/" at the input's start (that is a command), never "@" or "!" (those menus own
+ *  it), and never an absolute or "~/" path — attachments refuse anything outside the project anyway. */
+export function pathTokenAt(input: string, cursor: number): { start: number; token: string } | undefined {
+  const before = input.slice(0, cursor);
+  if (before.includes('\n')) return undefined; // one line at a time, like the menus
+  const m = /(?:^|\s)([^\s]*)$/.exec(before);
+  if (!m) return undefined;
+  const token = m[1]!;
+  if (!token.includes('/')) return undefined;
+  const start = before.length - token.length;
+  if (start === 0 && token.startsWith('/')) return undefined; // a leading slash is a command
+  if (token.startsWith('@') || token.startsWith('!')) return undefined;
+  if (token.startsWith('/') || token.startsWith('~/')) return undefined; // outside the project
+  return { start, token };
+}
+
+/** A TAB cycle through one token's candidates; a repeated TAB moves on while the user has not edited it. */
+export interface PathCycle {
+  start: number;
+  items: string[];
+  index: number;
+}
+
+/** Shell-style TAB on a path token: extend to the candidates' common prefix, then cycle through them.
+ *  `candidates` are project-relative paths (from suggestFiles); the typed "./" is kept. */
+export function applyPathCompletion(
+  input: string,
+  cursor: number,
+  at: { start: number; token: string },
+  candidates: string[],
+  cycle?: PathCycle,
+): { value: string; cursor: number; cycle: PathCycle } | undefined {
+  const rel = at.token.replace(/^\.\//, '');
+  const prefix = at.token.startsWith('./') ? './' : '';
+  const matches = candidates.filter((c) => c.startsWith(rel)).map((c) => prefix + c);
+  if (!matches.length) return undefined;
+  const typed = input.slice(at.start, cursor);
+  if (cycle && cycle.start === at.start && cycle.items.includes(typed)) {
+    const next = cycle.items[cycle.index % cycle.items.length]!;
+    const value = input.slice(0, at.start) + next + input.slice(cursor);
+    return { value, cursor: at.start + next.length, cycle: { ...cycle, index: cycle.index + 1 } };
+  }
+  let common = matches[0]!;
+  for (const m of matches) {
+    let i = 0;
+    while (i < common.length && i < m.length && common[i] === m[i]) i++;
+    common = common.slice(0, i);
+  }
+  const insert = common.length > at.token.length ? common : matches[0]!;
+  const value = input.slice(0, at.start) + insert + input.slice(cursor);
+  return { value, cursor: at.start + insert.length, cycle: { start: at.start, items: matches, index: 1 } };
+}

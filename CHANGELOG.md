@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.42 — 2026-12-01
+
+### Added
+- **Shell-style TAB completion for paths in the input** (`src/to` → `src/tools/`, like claude-code / pi-agent):
+  TAB on a path-shaped word extends it to the candidates' common prefix, then cycles through the matches on
+  repeated presses — project files only (the same secret/outside-project filters as attachments), strict prefix
+  matching (no fuzzy guessing), `./` kept. A leading `/` is still a command, and the `/`, `@` and `!` menus always
+  win over this; absolute and `~/` paths are never completed. `--repl` gets the same completion through readline.
+
+
 ## 0.7.41 — 2026-12-01
 
 ### Fixed

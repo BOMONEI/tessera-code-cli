@@ -25,7 +25,7 @@ import { modelIsZdr } from '../../providers/catalog.js';
 import type { SubagentProgress } from '../../tools/task.js';
 import type { WhatsNew } from '../../changelog.js';
 import { Input, inputRows as inputRowsOf, visibleCaret } from './Input.js';
-import { applyCompletion, complete, enterAction, type CommandInfo, type CompletionItem } from '../completion.js';
+import { applyCompletion, applyPathCompletion, complete, enterAction, pathTokenAt, type CommandInfo, type CompletionItem, type PathCycle } from '../completion.js';
 import { VERSION } from '../../version.js';
 import { suggestFiles } from '../../agent/attachments.js';
 import { HistoryView, KeyPrompt, PermissionPrompt, Picker, isExpandable, middleEllipsis, type HistoryItem, type NewHistoryItem } from './components.js';
@@ -388,6 +388,8 @@ export function TuiApp({
   const [, forceRender] = useState(0);
   // Prompts typed in this directory, newest first (persisted across sessions).
   const historyRef = useRef<string[]>([]);
+  // Where a shell-style TAB path cycle stands (src/to| -> src/tools/, TAB again moves on).
+  const pathCycleRef = useRef<PathCycle | undefined>(undefined);
   // Completion menu for the token at the cursor: /commands and their arguments, @files, earlier !commands.
   const [menuIndex, setMenuIndexState] = useState(0);
   // Whether the highlighted item was picked with the arrows (enter then runs it) rather than just shown first.
@@ -1070,6 +1072,18 @@ export function TuiApp({
         return acceptCompletion(item, action === 'complete-and-run' && !busy);
       }
       if (key.escape) return setMenuDismissed(typedKey);
+    }
+    // Shell-style TAB on a path token (src/to| -> src/tools/): the common prefix first, then through the matches.
+    // A leading "/" stays a command and the /, @ and ! menus above always win over this.
+    if (key.tab) {
+      const at = pathTokenAt(input, cursor);
+      if (at) {
+        const r = applyPathCompletion(input, cursor, at, suggestFiles(core.ctx.cwd, at.token.replace(/^\.\//, ''), 30), pathCycleRef.current);
+        if (r) {
+          pathCycleRef.current = r.cycle;
+          return setInput(r.value, r.cursor);
+        }
+      }
     }
     if (key.escape && abortRef.current) {
       abortRef.current.abort();

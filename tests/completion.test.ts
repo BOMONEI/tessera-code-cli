@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyCompletion, complete, rank, type CompletionSources } from '../src/ui/completion.js';
+import { applyCompletion, applyPathCompletion, complete, pathTokenAt, rank, type CompletionSources } from '../src/ui/completion.js';
 
 const src: CompletionSources = {
   commands: [
@@ -79,5 +79,43 @@ describe('enter in menus (review)', async () => {
   it('submits an already complete @dir/ instead of trapping enter', () => {
     const c = complete('see @src/', 9, { ...src, files: () => ['src/', 'src/app.ts'] })!;
     expect(enterAction('see @src/', 9, c, c.items[0]!)).toBe('typed');
+  });
+});
+
+describe('shell-style path TAB completion', () => {
+  it('finds the path-shaped token at the cursor', () => {
+    expect(pathTokenAt('fix src/to', 10)).toEqual({ start: 4, token: 'src/to' });
+    expect(pathTokenAt('./src/ap', 8)).toEqual({ start: 0, token: './src/ap' });
+    expect(pathTokenAt('see docs/remote  ', 15)).toEqual({ start: 4, token: 'docs/remote' });
+    expect(pathTokenAt('read src/app.ts now', 15)).toEqual({ start: 5, token: 'src/app.ts' });
+  });
+
+  it('never claims a command, a mention, a shell line or a path outside the project', () => {
+    expect(pathTokenAt('/mod', 4)).toBeUndefined(); // a leading slash is a command
+    expect(pathTokenAt('run /tmp/x', 10)).toBeUndefined(); // absolute
+    expect(pathTokenAt('use ~/x', 7)).toBeUndefined();
+    expect(pathTokenAt('see @src/', 9)).toBeUndefined(); // the @ file menu owns it
+    expect(pathTokenAt('!ls src', 7)).toBeUndefined(); // shell lines own it
+    expect(pathTokenAt('plain words', 11)).toBeUndefined(); // no slash
+    expect(pathTokenAt('a\nb src/', 9)).toBeUndefined(); // one line at a time
+  });
+
+  it('extends to the common prefix, then cycles through the matches', () => {
+    const cands = ['src/app.ts', 'src/application.ts'];
+    const first = applyPathCompletion('run src/ap', 10, { start: 4, token: 'src/ap' }, cands)!;
+    expect(first.value).toBe('run src/app'); // common prefix of the matches
+    const second = applyPathCompletion(first.value, first.cursor, { start: 4, token: 'src/app' }, cands, first.cycle)!;
+    expect(second.value).toBe('run src/app.ts'); // no more prefix: the first match
+    const third = applyPathCompletion(second.value, second.cursor, { start: 4, token: 'src/app.ts' }, cands, second.cycle)!;
+    expect(third.value).toBe('run src/application.ts'); // TAB cycles on
+  });
+
+  it('completes a directory to its first match and keeps a typed ./', () => {
+    const dir = applyPathCompletion('x src/to', 8, { start: 2, token: 'src/to' }, ['src/tools/'])!;
+    expect(dir.value).toBe('x src/tools/');
+    const dot = applyPathCompletion('x ./src/ap', 11, { start: 2, token: './src/ap' }, ['src/app.ts'])!;
+    expect(dot.value).toBe('x ./src/app.ts');
+    // Nothing matching the strict prefix: the tab does nothing (no fuzzy guessing).
+    expect(applyPathCompletion('x src/zz', 8, { start: 2, token: 'src/zz' }, ['src/app.ts'])).toBeUndefined();
   });
 });
