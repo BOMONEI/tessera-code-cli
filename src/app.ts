@@ -540,7 +540,13 @@ export async function createApp(opts: AppOptions): Promise<App> {
       idle();
       running = true;
       // A subscription token close to expiry is renewed before the request goes out (best effort).
-      if (await refreshDueProviders(config)) agent.invalidateModels();
+      const renewed = await refreshDueProviders(config);
+      if (renewed.changed) agent.invalidateModels();
+      if (renewed.stale.length) {
+        // The refresh token was definitely refused (rotated out by another machine, revoked, expired): the request
+        // below would 401 in silence otherwise.
+        yield { type: 'info', text: `${renewed.stale.join(', ')} sign-in expired — run /login to sign in again on this machine` };
+      }
       // The account session (settings sync) renews the same way: silently, never failing the turn.
       if (config.account && accountRefreshDue(config.account)) {
         const next = await refreshAccount(config.account);

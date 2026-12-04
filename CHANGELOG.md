@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.41 — 2026-12-01
+
+### Fixed
+- **A dead subscription token says so instead of 401-ing every turn in silence.** When a provider's refresh token
+  was definitely refused (HTTP 401/403, invalid_grant — rotated out, revoked, expired), the old code swallowed it
+  and sent every request with the expired access token, so a ChatGPT sign-in kept failing with `401
+  {"detail":"Unauthorized"}` and nothing explained why. `refreshDueProviders` now reports the provider, and the
+  turn opens with `OpenAI sign-in expired — run /login to sign in again on this machine`. This bites exactly when
+  the same sign-in is synced to several machines: OpenAI's refresh tokens are single-use, so the machine that
+  renews first leaves every other copy permanently refused — the last machine to log in or renew is the only one
+  that works. The OAuth flows (OpenAI, xAI) now throw on a refused refresh instead of returning nothing.
+
 ## 0.7.40 — 2026-12-01
 
 ### Changed

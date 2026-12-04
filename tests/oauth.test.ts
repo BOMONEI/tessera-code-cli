@@ -85,12 +85,12 @@ describe('refreshDueProviders', () => {
   it('renews an expiring token, persists it, and leaves a fresh one alone', async () => {
     const config = { providers: { anthropic: { oauth: { accessToken: 'old', refreshToken: 'rt', expiresAt: Date.now() + 60_000 } } } } as unknown as Config;
     const fetchFn = (async () => new Response(JSON.stringify({ access_token: 'new', refresh_token: 'rt2', expires_in: 3600 }), { status: 200 })) as unknown as typeof fetch;
-    expect(await refreshDueProviders(config, fetchFn)).toBe(true);
+    expect((await refreshDueProviders(config, fetchFn)).changed).toBe(true);
     expect(config.providers.anthropic!.oauth!.accessToken).toBe('new');
     expect(config.providers.anthropic!.oauth!.refreshToken).toBe('rt2');
 
     const fresh = { providers: { anthropic: { oauth: { accessToken: 'x', refreshToken: 'rt', expiresAt: Date.now() + 3_600_000 } } } } as unknown as Config;
-    expect(await refreshDueProviders(fresh, fetchFn)).toBe(false);
+    expect((await refreshDueProviders(fresh, fetchFn)).changed).toBe(false);
     expect(fresh.providers.anthropic!.oauth!.accessToken).toBe('x');
   });
 
@@ -99,12 +99,22 @@ describe('refreshDueProviders', () => {
       providers: { openai: { oauth: { accessToken: 'old', refreshToken: 'rt', expiresAt: Date.now() + 60_000, accountId: 'acc-1', scope: 'openid' } } },
     } as unknown as Config;
     const fetchFn = (async () => new Response(JSON.stringify({ access_token: 'new', refresh_token: 'rt2', expires_in: 3600 }), { status: 200 })) as unknown as typeof fetch;
-    expect(await refreshDueProviders(config, fetchFn)).toBe(true);
+    expect((await refreshDueProviders(config, fetchFn)).changed).toBe(true);
     const t = config.providers.openai!.oauth!;
     expect(t.accessToken).toBe('new');
     expect(t.refreshToken).toBe('rt2');
     expect(t.accountId).toBe('acc-1'); // carried over, not wiped
     expect(t.scope).toBe('openid');
+  });
+
+  it('reports a provider whose refresh is definitely refused (the caller tells the user to sign in again)', async () => {
+    const config = {
+      providers: { openai: { oauth: { accessToken: 'old', refreshToken: 'dead', expiresAt: Date.now() + 60_000, accountId: 'acc-1' } } },
+    } as unknown as Config;
+    const fetchFn = (async () => new Response('unauthorized', { status: 401 })) as unknown as typeof fetch;
+    const r = await refreshDueProviders(config, fetchFn);
+    expect(r.changed).toBe(false);
+    expect(r.stale).toEqual(['OpenAI']);
   });
 });
 

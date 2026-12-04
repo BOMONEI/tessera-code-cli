@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { saveGlobalSetting } from './config.js';
-import { providerSettings, setProviderSettings, type ProviderSettings } from './providers/registry.js';
+import { providerDef, providerSettings, setProviderSettings, type ProviderSettings } from './providers/registry.js';
 import type { Config } from './config.js';
 
 /** Tokens of a subscription login (OAuth). Stored under providers.<id>.oauth in config.json. */
@@ -251,9 +251,9 @@ export const xaiFlow: OAuthFlow = {
       body: body.toString(),
       signal: AbortSignal.timeout(30_000),
     });
-    if (!r.ok) return undefined;
+    if (!r.ok) throw new Error(`xAI token refresh failed (HTTP ${r.status}).`);
     const j = (await r.json()) as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string };
-    if (!j.access_token) return undefined;
+    if (!j.access_token) throw new Error('xAI token refresh returned no access token.');
     return {
       accessToken: j.access_token,
       refreshToken: j.refresh_token ?? refreshToken,
@@ -329,9 +329,11 @@ export const openaiFlow: OAuthFlow = {
       body: JSON.stringify({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: OPENAI_CLIENT_ID }),
       signal: AbortSignal.timeout(30_000),
     });
-    if (!r.ok) return undefined;
+    // A definite refusal must surface (the caller tells the user to re-login) — OpenAI's refresh tokens are
+    // single-use, so a copy on another machine rotating first leaves this one permanently refused.
+    if (!r.ok) throw new Error(`OpenAI token refresh failed (HTTP ${r.status}).`);
     const j = (await r.json()) as { access_token?: string; refresh_token?: string; expires_in?: number; account_id?: string; id_token?: string };
-    if (!j.access_token) return undefined;
+    if (!j.access_token) throw new Error('OpenAI token refresh returned no access token.');
     return {
       accessToken: j.access_token,
       refreshToken: j.refresh_token ?? refreshToken,
@@ -375,12 +377,15 @@ export async function fetchCodexModels(tokens: OAuthTokens, fetchFn: typeof fetc
 const REFRESH_MARGIN_MS = 10 * 60_000;
 
 /**
- * Renews every stored token that is within 10 minutes of expiring; returns true when anything changed (the
- * model clients cache their key, so the caller must drop them). Best effort: a failed refresh is left for the
- * next attempt, never fails the turn.
+ * Renews every stored token that is within 10 minutes of expiring. Returns whether anything changed (the model
+ * clients cache their key, so the caller must drop them), and the providers whose refresh was DEFINITELY refused
+ * (HTTP 401/403, invalid_grant — a rotated-out, revoked or expired refresh token): their access token is dead and
+ * the next requests will 401, so the caller tells the user to sign in again instead of failing in silence. A
+ * network failure is not "stale" — the retry happens on the next turn.
  */
-export async function refreshDueProviders(config: Config, fetchFn: typeof fetch = fetch): Promise<boolean> {
+export async function refreshDueProviders(config: Config, fetchFn: typeof fetch = fetch): Promise<{ changed: boolean; stale: string[] }> {
   let changed = false;
+  const stale: string[] = [];
   for (const [id, settings] of Object.entries(config.providers)) {
     const tokens = settings.oauth;
     if (!tokens?.refreshToken || tokens.expiresAt - REFRESH_MARGIN_MS > Date.now()) continue;
@@ -392,15 +397,18 @@ export async function refreshDueProviders(config: Config, fetchFn: typeof fetch 
       // A refresh response can omit fields the first exchange had (OpenAI returns no account id): keep them.
       settings.oauth = { ...tokens, ...next, accountId: next.accountId ?? tokens.accountId, scope: next.scope ?? tokens.scope };
       changed = true;
-    } catch {
-      // network or a rejected refresh: try again on the next turn
+    } catch (e) {
+      // A definite refusal means the refresh token is dead (rotated out by another machine — OpenAI's refresh
+      // tokens are single-use — revoked, or expired): the turn must not proceed with the expired token in silence.
+      if (/HTTP (400|401|403)|invalid_grant|expired|revoked/i.test((e as Error).message)) stale.push(providerDef(id)?.name ?? id);
+      // else: a network failure — try again on the next turn.
     }
   }
   if (changed) {
     await saveGlobalSetting('providers', config.providers).catch(() => {});
     setProviderSettings(config.providers);
   }
-  return changed;
+  return { changed, stale };
 }
 
 /** Removes a provider's saved key and subscription from the config (used by /logout). */
