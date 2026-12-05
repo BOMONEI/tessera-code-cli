@@ -3,37 +3,31 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { homedir, tmpdir } from 'node:os';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import type { ImageInput } from '../agent/agent.js';
+import { MEDIA_TYPES, mediaKind, sniffMediaType } from '../agent/media.js';
 
-const MAX_BYTES = 10 * 1024 * 1024;
+export { sniffMediaType };
+
+/** Largest screenshot or image attached whole (providers commonly cap images around 5 MB). */
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+/** Audio and video files are carried whole too; 50 MB is ~67 MB of base64 in the request. */
+const MAX_AV_BYTES = 50 * 1024 * 1024;
 /** Larger images are scaled down first (providers commonly cap images around 5 MB). */
 const SHRINK_ABOVE = 4 * 1024 * 1024;
 
-const MEDIA_TYPES: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-};
-
-/** Media type from the file signature (more reliable than the extension). */
-export function sniffMediaType(buf: Buffer): string | undefined {
-  if (buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
-  if (buf.subarray(0, 4).toString('latin1') === 'GIF8') return 'image/gif';
-  if (buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
-  return undefined;
-}
-
-function toImage(buf: Buffer): ImageInput | undefined {
+function toMedia(buf: Buffer): ImageInput | undefined {
   const mediaType = sniffMediaType(buf);
-  if (!mediaType || buf.length > MAX_BYTES) return undefined;
+  if (!mediaType || !mediaKind(mediaType)) return undefined;
+  const cap = mediaKind(mediaType) === 'image' ? MAX_IMAGE_BYTES : MAX_AV_BYTES;
+  if (buf.length > cap) return undefined;
   return { data: buf.toString('base64'), mediaType };
 }
 
+/** An image, kept for the clipboard path (screenshots are always images). */
+const toImage = toMedia;
+
 function run(cmd: string, args: string[]): Promise<Buffer | undefined> {
   return new Promise((resolve) => {
-    execFile(cmd, args, { encoding: 'buffer', maxBuffer: MAX_BYTES * 2, timeout: 5000 }, (err, out) => resolve(err ? undefined : out));
+    execFile(cmd, args, { encoding: 'buffer', maxBuffer: MAX_IMAGE_BYTES * 2, timeout: 5000 }, (err, out) => resolve(err ? undefined : out));
   });
 }
 
@@ -94,7 +88,7 @@ export async function readClipboardImage(): Promise<ClipboardImage> {
     }
     if (!existsSync(file) || statSync(file).size === 0) return undefined;
     const buf = readFileSync(await shrink(file));
-    if (buf.length > MAX_BYTES) return { error: `The clipboard image is ${(buf.length / 1048576).toFixed(1)} MB; the limit is ${MAX_BYTES / 1048576} MB.` };
+    if (buf.length > MAX_IMAGE_BYTES) return { error: `The clipboard image is ${(buf.length / 1048576).toFixed(1)} MB; the limit is ${MAX_IMAGE_BYTES / 1048576} MB.` };
     const image = toImage(buf);
     return image ? { image } : undefined;
   } finally {
@@ -103,11 +97,13 @@ export async function readClipboardImage(): Promise<ClipboardImage> {
 }
 
 /**
- * Image files in dropped or pasted text: one or more absolute paths (quoted, backslash-escaped spaces, ~/ or
- * file:// URLs), which is what dragging files into a terminal produces. Relative paths stay text ("optimize
- * assets/logo.png" is about the file, not its pixels). Returns undefined unless every token is an existing image.
+ * Media files in dropped or pasted text: one or more absolute paths (quoted, backslash-escaped spaces, ~/ or
+ * file:// URLs), which is what dragging files into a terminal produces — images, audio (wav/mp3) and video
+ * (mp4/webm/mov), each sent with the prompt when the model accepts that kind. Relative paths stay text
+ * ("optimize assets/logo.png" is about the file, not its pixels). Returns undefined unless every token is an
+ * existing media file.
  */
-export function imagesFromPaths(text: string): Array<ImageInput & { name: string }> | undefined {
+export function mediaFromPaths(text: string): Array<ImageInput & { name: string }> | undefined {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 4000) return undefined;
   const tokens = trimmed.match(/'[^']+'|"[^"]+"|(?:\\.|[^\s\\])+/g) ?? [];
@@ -118,11 +114,13 @@ export function imagesFromPaths(text: string): Array<ImageInput & { name: string
     let path = token.replace(/^(['"])(.*)\1$/, '$2').replace(/\\ /g, ' ');
     if (path.startsWith('file://')) path = decodeURIComponent(path.slice('file://'.length));
     if (path.startsWith('~/') || path.startsWith('~\\')) path = join(homedir(), path.slice(2));
-    if (!isAbsolute(path) || !MEDIA_TYPES[extname(path).toLowerCase()] || !existsSync(path)) return undefined;
-    if (statSync(path).size > MAX_BYTES) return undefined;
-    const image = toImage(readFileSync(path));
-    if (!image) return undefined;
-    out.push({ ...image, name: basename(path) });
+    const ext = extname(path).toLowerCase();
+    const type = MEDIA_TYPES[ext];
+    if (!isAbsolute(path) || !type || !existsSync(path)) return undefined;
+    if (statSync(path).size > (mediaKind(type) === 'image' ? MAX_IMAGE_BYTES : MAX_AV_BYTES)) return undefined;
+    const media = toMedia(readFileSync(path));
+    if (!media) return undefined;
+    out.push({ ...media, name: basename(path) });
   }
   return out.length ? out : undefined;
 }

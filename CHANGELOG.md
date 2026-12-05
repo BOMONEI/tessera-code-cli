@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.46 — 2026-12-01
+
+### Added
+- **Audio and video files can be attached now, not just images.** Drag a `.wav`/`.mp3` or `.mp4`/`.webm`/`.mov`
+  into the terminal (or mention it with `@recording.mp3`) and it reaches the model as a media part — images, audio
+  and video each gated by the model's own capability (`modalities` on models.dev; for a custom endpoint set
+  `"audio": true` / `"video": true` in its `models` entry, alongside `context`/`output`/`images`). The current
+  `mimo-v2.6-flash` catalog entry declares image+audio+video. A kind the model cannot read is never sent silently:
+  an `@`-mention says so in a note and the turn proceeds, a dragged file keeps the prompt and asks you to switch
+  models (same as images did). `read` on an audio/video file points at attaching instead of returning mojibake;
+  attachments honor the same secret/outside-project/hook checks as text files (50 MB limit for audio/video).
+
+
 ## 0.7.45 — 2026-12-01
 
 ### Added

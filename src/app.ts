@@ -24,6 +24,7 @@ import { discoverSkills, type Skill } from './skills.js';
 import { refreshDueProviders } from './oauth.js';
 import { accountRefreshDue, refreshAccount } from './account.js';
 import { attachMentionedFiles } from './agent/attachments.js';
+import { mediaKind, mediaKindPlural, modelSees } from './agent/media.js';
 import { HookRunner } from './hooks.js';
 import { connectMcp, type McpConnection, type McpServerStatus } from './mcp.js';
 import type { ToolContext } from './tools/context.js';
@@ -334,6 +335,12 @@ export async function createApp(opts: AppOptions): Promise<App> {
       const files = await attachMentionedFiles(ctx, prompt, async (abs) =>
         hooks.configured ? !(await hooks.run('PreToolUse', { tool: 'read', input: { path: abs } })).blocked : true,
       );
+      // @-mentioned media: sent with the prompt only when the current model can read that kind.
+      const media: ImageInput[] = [];
+      for (const m of files.media ?? []) {
+        if (modelSees(agent.model, m.mediaType)) media.push({ data: m.data, mediaType: m.mediaType });
+        else files.notes.push(`@${m.path}: the current model cannot read ${mediaKindPlural(mediaKind(m.mediaType)!)}; not attached`);
+      }
       const shell = pendingShell.length ? `Commands the user ran in the terminal:\n${pendingShell.splice(0).join('\n\n')}` : undefined;
       const reportList = pendingReports.splice(0);
       const reports = reportList.length ? `Reports from your background subagents:\n\n${reportList.join('\n\n')}` : undefined;
@@ -342,6 +349,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       return {
         context: [hook.context, shell, reports, memoList, files.context].filter(Boolean).join('\n\n') || undefined,
         notes: [...files.notes, ...(reportList.length ? [`${reportList.length} background subagent report${reportList.length === 1 ? '' : 's'} arrived and were folded into this prompt`] : [])],
+        media: media.length ? media : undefined,
       };
     },
     afterTurn: hooks.configured ? async () => void (await hooks.run('Stop', {})) : undefined,

@@ -8,6 +8,7 @@ import { OPENCODE_GO, splitModelId } from '../providers/registry.js';
 import { pruneToolResults, splitForCompaction, summarize, compactedHistory, textTokens, estimateMessagesTokens, type CompactProgress } from './compact.js';
 import type { ThinkingLevel } from '../config.js';
 import { autoLevel, escalateLevel, type AutoLevel } from './effort.js';
+import { mediaKind, mediaKindPlural, modelSees } from './media.js';
 
 export type AgentEvent =
   | { type: 'text'; text: string }
@@ -56,8 +57,8 @@ export interface AgentOptions {
   /** Current heads of recently edited files; after a compaction they are re-injected (claude-code restores them). */
   recentFiles?: () => Promise<Array<{ path: string; content: string }>>;
   messages?: ModelMessage[];
-  /** UserPromptSubmit hook: may block the prompt or add context to it. */
-  beforeTurn?: (prompt: string) => Promise<{ blocked?: string; context?: string; notes?: string[] }>;
+  /** UserPromptSubmit hook: may block the prompt, add context to it, or attach media (an @-mentioned image/audio/video file). */
+  beforeTurn?: (prompt: string) => Promise<{ blocked?: string; context?: string; notes?: string[]; media?: ImageInput[] }>;
   /** Start read-only tools before the model's response is complete (default true; off when hooks are configured). */
   earlyTools?: boolean;
   /** Stop hook: runs after a turn completes successfully. */
@@ -66,7 +67,7 @@ export interface AgentOptions {
   backgroundPending?: () => number;
 }
 
-/** An image attached to a prompt: base64 data (stored as-is in the session) and its media type. */
+/** A media file attached to a prompt — an image, audio (wav/mp3) or video: base64 data and its media type. */
 export interface ImageInput {
   data: string;
   mediaType: string;
@@ -108,24 +109,35 @@ export function speculative(tools: ToolSet): ToolSet {
   return out;
 }
 
-/** An image content part: `image` parts, or `file` parts with an image media type. */
+/** A media content part: `image` parts, or `file` parts with an image/audio/video media type. */
 export function isImagePart(p: unknown): boolean {
   const part = p as { type?: string; mediaType?: string } | null;
-  return Boolean(part && typeof part === 'object' && (part.type === 'image' || (part.type === 'file' && part.mediaType?.startsWith('image/'))));
+  if (!part || typeof part !== 'object') return false;
+  if (part.type === 'image') return true;
+  return part.type === 'file' && Boolean(part.mediaType) && mediaKind(part.mediaType!) !== undefined;
 }
 
 export function hasImages(messages: ModelMessage[]): boolean {
   return messages.some((m) => Array.isArray(m.content) && (m.content as unknown[]).some(isImagePart));
 }
 
-/** History for a text-only model: each image becomes a short note. */
-export function withoutImages(messages: ModelMessage[]): ModelMessage[] {
+/** History for a model that cannot read some media: each part it cannot see becomes a short note.
+ *  With no `model` (a strictly text-only model), every media part is dropped. */
+export function withoutImages(messages: ModelMessage[], model?: { images?: boolean; audio?: boolean; video?: boolean }): ModelMessage[] {
   if (!hasImages(messages)) return messages;
-  return messages.map((m) =>
-    m.role === 'user' && Array.isArray(m.content)
-      ? { ...m, content: m.content.map((p) => (isImagePart(p) ? { type: 'text' as const, text: '[image omitted: the current model cannot read images]' } : p)) }
-      : m,
-  );
+  return messages.map((m) => {
+    if (m.role !== 'user' || !Array.isArray(m.content)) return m;
+    return {
+      ...m,
+      content: m.content.map((p) => {
+        if (!isImagePart(p)) return p;
+        const mediaType = (p as { mediaType?: string }).mediaType ?? 'image/png'; // bare `image` parts
+        if (model && modelSees(model, mediaType)) return p; // no model passed = a text-only model
+        const kind = mediaKind(mediaType)!;
+        return { type: 'text' as const, text: `[${kind} omitted: the current model cannot read ${mediaKindPlural(kind)}]` };
+      }),
+    } as ModelMessage;
+  });
 }
 
 /**
@@ -440,8 +452,22 @@ export class Agent {
     // Compaction-quality sample: how often the model reaches for `read` in the turn right after a compaction.
     // A high number says the tail/summary did not carry enough context; logged by the app for tuning.
     this.compactionSample = { compactions: 0, reads: 0 };
-    if (images.length && !this.model.images) {
-      yield { type: 'error', message: `${this.model.id} cannot read images. Switch to a model that can (e.g. /model mimo-v2.6-flash) or remove the image.` };
+    // Hooks and attachments first: an @-mentioned media file rides this turn's images, so the capability check
+    // below and the token estimate see the merged set.
+    if (typeof input === 'string' && this.opts.beforeTurn) {
+      const r = await this.opts.beforeTurn(input);
+      if (r.blocked) {
+        yield { type: 'error', message: `Prompt blocked by hook: ${r.blocked}` };
+        return;
+      }
+      for (const text of r.notes ?? []) yield { type: 'info', text };
+      if (r.context) input = `${input}\n\n<context>\n${r.context}\n</context>`;
+      if (r.media?.length) images = [...images, ...r.media];
+    }
+    const unsupported = images.find((i) => !modelSees(this.model, i.mediaType));
+    if (unsupported) {
+      const kind = mediaKind(unsupported.mediaType) ?? 'image';
+      yield { type: 'error', message: `${this.model.id} cannot read ${mediaKindPlural(kind)}. Switch to a model that can (e.g. /model mimo-v2.6-flash) or remove the ${kind}.` };
       return;
     }
     const incoming = (typeof input === 'string' ? textTokens(input) : estimateTokens(input)) + images.length * IMAGE_TOKENS;
@@ -463,15 +489,6 @@ export class Agent {
       : this.thinkingAuto && typeof input === 'string'
         ? autoLevel(input, this.thinkingLevel, { images: images.length > 0, previous: this.turnLevel })
         : this.thinkingLevel;
-    if (typeof input === 'string' && this.opts.beforeTurn) {
-      const r = await this.opts.beforeTurn(input);
-      if (r.blocked) {
-        yield { type: 'error', message: `Prompt blocked by hook: ${r.blocked}` };
-        return;
-      }
-      for (const text of r.notes ?? []) yield { type: 'info', text };
-      if (r.context) input = `${input}\n\n<context>\n${r.context}\n</context>`;
-    }
     const added: ModelMessage[] =
       typeof input !== 'string'
         ? input
@@ -563,7 +580,7 @@ export class Agent {
         model: this.languageModel(),
         system: this.system,
         // Images from earlier turns are replaced by a note when the current model cannot read them.
-        messages: this.model.images ? attempted : withoutImages(attempted),
+        messages: withoutImages(attempted, this.model),
         tools,
         // The step budget is fixed at attempt start (stepsSoFar mutates between steps; the condition must not
         // re-read it); a step that only polled for background subagent reports stops the loop there instead of
@@ -912,7 +929,7 @@ function outputTextOf(output: unknown): string {
 }
 
 /** Rough token estimate for histories without usage data: text content only (no JSON overhead), CJK weighted per
- *  character so Korean histories are not under-counted, and images at a fixed cost. */
+ *  character so Korean histories are not under-counted, and media parts at a fixed cost. */
 export function estimateTokens(messages: ModelMessage[]): number {
   let tokens = 0;
   let images = 0;

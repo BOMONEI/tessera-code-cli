@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { createTwoFilesPatch } from 'diff';
 import { type ToolContext, resolvePath, displayPath } from './context.js';
 import { MAX_PAGES, TEXT_FIRST, fileKind, loadImage, parsePages, renderPages, extractText } from './render.js';
+import { MEDIA_TYPES } from '../agent/media.js';
 
 const MAX_LINES = 2000;
 const MAX_LINE_LENGTH = 2000;
@@ -156,7 +157,8 @@ export function fileTools(ctx: ToolContext) {
         `pptx/ppt/key/odp) are read as text first — the whole document at once, page or sheet markers included; ` +
         'read again with pages ("11-20") to see pages rendered as images exactly as they look (layout, tables, pictures), ' +
         `up to ${MAX_PAGES} pages per call. A scanned document (no text layer) comes as page images right away. ` +
-        'Use this instead of unzipping office files or extracting their XML.',
+        'Use this instead of unzipping office files or extracting their XML. Audio and video files cannot be read; ' +
+        'have them attached to the prompt instead (@mention or drag into the terminal).',
       inputSchema: z.object({
         path: z.string().describe('Absolute path or path relative to the working directory'),
         offset: z.number().int().min(1).optional().describe('Text files: 1-based line number to start from'),
@@ -169,6 +171,10 @@ export function fileTools(ctx: ToolContext) {
         const s = await stat(abs);
         if (s.isDirectory()) throw new Error(`${path} is a directory. Use the glob tool to list files.`);
         const kind = fileKind(abs);
+        if (kind === 'media') {
+          const what = MEDIA_TYPES[extname(abs).toLowerCase()]?.startsWith('audio/') ? 'audio' : 'video';
+          throw new Error(`${path} is an ${what} file; read cannot play it. Attach it to the prompt instead: drag the file into the terminal or mention it with @.`);
+        }
         if (kind !== 'text') return readVisual(ctx, abs, kind, pages, abortSignal);
         const content = await readFile(abs, 'utf8');
         ctx.readFiles.set(abs, s.mtimeMs);

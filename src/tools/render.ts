@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ImageInput } from '../agent/agent.js';
+import { MEDIA_TYPES } from '../agent/media.js';
 
 /** Pages (slides) shown to the model per read call; `pages` selects a later range. */
 export const MAX_PAGES = 10;
@@ -26,12 +27,14 @@ const SPREADSHEET = new Set(['.xlsx', '.xls', '.xlsm', '.ods']);
 /** Document types whose text is extracted first; pages are rendered as images only on request (or on failure). */
 export const TEXT_FIRST = new Set(['.pdf', ...WORD_TEXT, ...SPREADSHEET]);
 
-export type FileKind = 'image' | 'document' | 'text';
+export type FileKind = 'image' | 'document' | 'text' | 'media';
 
-/** How read shows a file: as an image, as rendered pages, or as text. */
+/** How read shows a file: as an image, as rendered pages, as text — or not at all (audio/video: attached to the prompt instead). */
 export function fileKind(path: string): FileKind {
   const ext = extname(path).toLowerCase();
   if (ext in IMAGE_TYPES) return 'image';
+  const media = MEDIA_TYPES[ext];
+  if (media && !media.startsWith('image/')) return 'media';
   if (PAGED.has(ext) || FLOWING.has(ext)) return 'document';
   return 'text';
 }

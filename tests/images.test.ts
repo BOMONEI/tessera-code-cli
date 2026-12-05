@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { imagesFromPaths, sniffMediaType } from '../src/ui/images.js';
+import { mediaFromPaths, sniffMediaType } from '../src/ui/images.js';
 import { estimateTokens } from '../src/agent/agent.js';
 import { promptText } from '../src/session/store.js';
 import { renderMarkdown } from '../src/ui/markdown.js';
@@ -25,15 +25,15 @@ describe('image input', () => {
   });
 
   it('reads dropped paths: escaped spaces, quotes, file:// URLs, several at once', () => {
-    expect(imagesFromPaths(spaced.replace(/ /g, '\\ ') + ' ')?.map((i) => i.name)).toEqual(['Screen Shot 1.png']);
-    expect(imagesFromPaths(`'${spaced}' ${plain}`)?.map((i) => i.mediaType)).toEqual(['image/png', 'image/png']);
-    expect(imagesFromPaths(`file://${encodeURI(plain)}`)).toHaveLength(1);
+    expect(mediaFromPaths(spaced.replace(/ /g, '\\ ') + ' ')?.map((i) => i.name)).toEqual(['Screen Shot 1.png']);
+    expect(mediaFromPaths(`'${spaced}' ${plain}`)?.map((i) => i.mediaType)).toEqual(['image/png', 'image/png']);
+    expect(mediaFromPaths(`file://${encodeURI(plain)}`)).toHaveLength(1);
   });
 
   it('never swallows ordinary text or non-images', () => {
-    expect(imagesFromPaths('look at a.png please')).toBeUndefined();
-    expect(imagesFromPaths(fake)).toBeUndefined();
-    expect(imagesFromPaths(join(dir, 'missing.png'))).toBeUndefined();
+    expect(mediaFromPaths('look at a.png please')).toBeUndefined();
+    expect(mediaFromPaths(fake)).toBeUndefined();
+    expect(mediaFromPaths(join(dir, 'missing.png'))).toBeUndefined();
   });
 
   it('counts images at a fixed cost instead of their base64 size', () => {
@@ -62,6 +62,47 @@ describe('image input', () => {
       'what is this? [Image]',
     );
     expect(promptText({ role: 'user', content: [{ type: 'text', text: 'see [Image #1]' }, { type: 'image', image: 'AA', mediaType: 'image/png' }] })).toBe('see [Image #1]');
+  });
+});
+
+describe('audio and video attachments', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tessera-av-'));
+  const mp3 = join(dir, 'note.mp3');
+  const wav = join(dir, 'voice.wav');
+  const mp4 = join(dir, 'clip.mp4');
+  writeFileSync(mp3, Buffer.concat([Buffer.from('ID3'), Buffer.alloc(64)]));
+  writeFileSync(wav, Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVE'), Buffer.alloc(32)]));
+  writeFileSync(mp4, Buffer.concat([Buffer.alloc(4), Buffer.from('ftypisom'), Buffer.alloc(32)]));
+
+  it('sniffs audio and video signatures', () => {
+    expect(sniffMediaType(readFileSync(mp3))).toBe('audio/mpeg');
+    expect(sniffMediaType(readFileSync(wav))).toBe('audio/wav');
+    expect(sniffMediaType(readFileSync(mp4))).toBe('video/mp4');
+  });
+
+  it('reads dropped audio/video paths; ordinary text mentioning them stays text', () => {
+    expect(mediaFromPaths(`${mp3} ${wav}`)?.map((i) => i.mediaType)).toEqual(['audio/mpeg', 'audio/wav']);
+    expect(mediaFromPaths(mp4)?.map((i) => i.mediaType)).toEqual(['video/mp4']);
+    expect(mediaFromPaths('listen to note.mp3 please')).toBeUndefined();
+  });
+
+  it('drops only the media kinds the current model cannot read', async () => {
+    const { withoutImages, hasImages } = await import('../src/agent/agent.js');
+    const part = (mediaType: string) => ({ role: 'user' as const, content: [{ type: 'text' as const, text: 'see' }, { type: 'file' as const, data: 'A'.repeat(2048), mediaType }] });
+    const all = [part('image/png'), part('audio/mp3'), part('video/mp4')];
+    // No video: only the video part becomes a note.
+    const kept = withoutImages(all, { images: true, audio: true, video: false });
+    expect(hasImages(kept)).toBe(true);
+    const text = JSON.stringify(kept);
+    expect(text).toContain('video omitted');
+    expect(text).not.toContain('image omitted');
+    expect(text).not.toContain('audio omitted');
+    // Every kind supported: untouched. No model (text-only): everything becomes a note.
+    expect(withoutImages(all, { images: true, audio: true, video: true })).toEqual(all);
+    const none = JSON.stringify(withoutImages(all));
+    expect(none).toContain('image omitted');
+    expect(none).toContain('audio omitted');
+    expect(none).toContain('video omitted');
   });
 });
 
@@ -97,6 +138,6 @@ describe('images across models and sessions (review)', async () => {
   });
 
   it('leaves relative paths as text', () => {
-    expect(imagesFromPaths('assets/logo.png')).toBeUndefined();
+    expect(mediaFromPaths('assets/logo.png')).toBeUndefined();
   });
 });

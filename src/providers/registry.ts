@@ -103,6 +103,10 @@ export interface ConfiguredModel {
   output?: number;
   reasoning?: boolean;
   images?: boolean;
+  /** Accepts audio files (wav/mp3) as input parts. */
+  audio?: boolean;
+  /** Accepts video files (mp4/webm/mov) as input parts. */
+  video?: boolean;
 }
 
 /** "providers" from the config, set once at startup and updated by /auth <provider>. */

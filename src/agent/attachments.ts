@@ -1,16 +1,20 @@
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { readdirSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import type { ToolContext } from '../tools/context.js';
 import { displayPath, resolvePath } from '../tools/context.js';
 import { isSensitivePath } from '../tools/files.js';
+import type { ImageInput } from './agent.js';
+import { MEDIA_TYPES, mediaKind, sniffMediaType } from './media.js';
 
 const MAX_IMPLICIT = 5;
 const MAX_EXPLICIT = 10;
 const MAX_BYTES = 60_000;
 const MAX_LINES = 2000;
 const MAX_DIR_ENTRIES = 200;
+/** An @-mentioned image/audio/video file is attached as media up to this size (base64 in memory, blobs on disk). */
+const MAX_MEDIA_BYTES = 50 * 1024 * 1024;
 
 // Never auto-attach likely secrets just because they were mentioned ("don't touch .env.local").
 const SECRET_NAME = /^\.env(\..*)?$|\.(pem|key|p12|pfx|keystore|jks|asc|gpg)$|^id_[a-z0-9]+|secret|credential|\.npmrc$|\.netrc$|\.pgpass$|(^|[._-])tokens?([._-]|$)/i;
@@ -45,6 +49,8 @@ export interface AttachResult {
   context?: string;
   /** One line per attached or skipped mention, for the UI. */
   notes: string[];
+  /** Image/audio/video files mentioned explicitly, sent with the prompt as media parts (the model must support them). */
+  media?: Array<ImageInput & { path: string }>;
 }
 
 function numbered(content: string): { text: string; truncated: boolean; lines: number } {
@@ -71,6 +77,7 @@ export async function attachMentionedFiles(
   const { explicit, implicit } = parseMentions(prompt);
   const blocks: string[] = [];
   const notes: string[] = [];
+  const media: Array<ImageInput & { path: string }> = [];
   // On Windows the cwd may be an 8.3 short path (RUNNER~1) while realpath returns the long one: relative() between
   // the two would look like an escape, so everything would be refused as outside the project.
   const cwdReal = await realpath(ctx.cwd).catch(() => ctx.cwd);
@@ -111,6 +118,18 @@ export async function attachMentionedFiles(
     }
     if (!s.isFile()) return;
     if (!isExplicit && s.size > MAX_BYTES) return;
+    // An @-mentioned media file goes to the model as media (image/audio/video), not as text.
+    const asMedia = MEDIA_TYPES[extname(abs).toLowerCase()];
+    if (isExplicit && asMedia && s.size <= MAX_MEDIA_BYTES) {
+      const buf = await readFile(abs);
+      const mediaType = sniffMediaType(buf) ?? asMedia;
+      const kind = mediaKind(mediaType);
+      if (kind) {
+        media.push({ data: buf.toString('base64'), mediaType, path: rel });
+        notes.push(`📎 ${rel} (${kind} attached)`);
+        return;
+      }
+    }
     const content = await readFile(abs, 'utf8');
     if (content.includes('\u0000')) {
       if (isExplicit) notes.push(`@${candidate}: binary file; not attached`);
@@ -139,6 +158,7 @@ export async function attachMentionedFiles(
   return {
     context: blocks.length ? `Files mentioned in the request (already read; edit them directly):\n${blocks.join('\n')}` : undefined,
     notes,
+    media: media.length ? media : undefined,
   };
 }
 

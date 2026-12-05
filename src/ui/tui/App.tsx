@@ -17,9 +17,10 @@ import { streamTail, trimBlock, visualRows } from '../text.js';
 import { loadMarkdown, markdown } from '../lazy-markdown.js';
 import { appendInputHistory, loadInputHistory, searchHistory } from '../history.js';
 import { transcriptOf } from '../transcript.js';
-import { imagesFromPaths, readClipboardImage } from '../images.js';
+import { mediaFromPaths, readClipboardImage } from '../images.js';
 import { copyToClipboard } from '../clipboard.js';
 import type { Agent, ImageInput } from '../../agent/agent.js';
+import { mediaKind, mediaKindPlural, modelSees } from '../../agent/media.js';
 import type { CompactProgress } from '../../agent/compact.js';
 import { modelIsZdr } from '../../providers/catalog.js';
 import type { SubagentProgress } from '../../tools/task.js';
@@ -471,8 +472,8 @@ export function TuiApp({
   const pastesRef = useRef(new Map<number, string>());
   const pasteCount = useRef(0);
   const transformPaste = (text: string): string => {
-    const images = imagesFromPaths(text);
-    if (images) return images.map((i) => attachImage(i)).join(' ') + ' ';
+    const media = mediaFromPaths(text);
+    if (media) return media.map((i) => attachImage(i)).join(' ') + ' ';
     const lines = text.replace(/\r\n?/g, '\n').split('\n').length;
     if (lines <= PASTE_COLLAPSE_LINES && text.length <= PASTE_COLLAPSE_CHARS) return text;
     pastesRef.current.set(++pasteCount.current, text);
@@ -943,15 +944,17 @@ export function TuiApp({
         }
       } else {
         const tags = [...text.matchAll(/\[Image #(\d+)\]/g)].map((m) => Number(m[1]));
-        if (tags.length && !agent.model.images) {
-          // Keep the prompt and its images: the user can switch models and send again.
-          push({ kind: 'error', text: `${agent.model.id} cannot read images. Switch with /model (e.g. mimo-v2.6-flash) and send again.` });
+        const attached = [...imagesRef.current].filter(([n]) => tags.includes(n));
+        const unsupported = attached.find(([, m]) => !modelSees(agent.model, m.mediaType));
+        if (unsupported) {
+          // Keep the prompt and its media: the user can switch models and send again.
+          const kind = mediaKind(unsupported[1].mediaType) ?? 'image';
+          push({ kind: 'error', text: `${agent.model.id} cannot read ${mediaKindPlural(kind)}. Switch with /model (e.g. mimo-v2.6-flash) and send again.` });
           setInput(text);
           return;
         }
         const missing = tags.filter((n) => !imagesRef.current.has(n));
         if (missing.length) push({ kind: 'info', text: `${missing.map((n) => `[Image #${n}]`).join(' ')} is no longer attached (recalled from history); paste the image again to send it.` });
-        const attached = [...imagesRef.current].filter(([n]) => tags.includes(n));
         if (await runTurn(text, takeImages(text), { id: userItem, text: raw.trim() })) {
           restored = raw;
           for (const [n, image] of attached) imagesRef.current.set(n, image); // back with their tags in the input

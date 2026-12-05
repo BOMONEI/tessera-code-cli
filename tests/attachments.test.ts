@@ -23,6 +23,28 @@ describe('parseMentions', () => {
   it('ignores emails', () => expect(parseMentions('mail me at a@b.com').explicit).toEqual([]));
 });
 
+describe('media mentions', () => {
+  it('attaches an @-mentioned audio file as media instead of text', async () => {
+    const root = project();
+    writeFileSync(join(root, 'note.mp3'), Buffer.concat([Buffer.from('ID3'), Buffer.alloc(64)]));
+    const ctx = { cwd: root, readFiles: new Map<string, number>() } as never;
+    const r = await attachMentionedFiles(ctx, 'transcribe @note.mp3');
+    expect(r.media).toHaveLength(1);
+    expect(r.media![0]).toMatchObject({ mediaType: 'audio/mpeg', path: 'note.mp3' });
+    expect(r.context).toBeUndefined(); // not read as text
+    expect(r.notes.join('\n')).toMatch(/note\.mp3 \(audio attached\)/);
+  });
+
+  it('keeps a secret-named media file out (the secret check comes first)', async () => {
+    const root = project();
+    writeFileSync(join(root, 'token.mp3'), Buffer.concat([Buffer.from('ID3'), Buffer.alloc(64)]));
+    const ctx = { cwd: root, readFiles: new Map<string, number>() } as never;
+    const r = await attachMentionedFiles(ctx, 'play @token.mp3');
+    expect(r.media).toBeUndefined();
+    expect(r.notes.join('\n')).toMatch(/token\.mp3: looks like a secret/);
+  });
+});
+
 describe('mentionAt', () => {
   it('finds the mention under the cursor', () => {
     expect(mentionAt('fix @src/ap', 11)).toEqual({ start: 4, query: 'src/ap' });

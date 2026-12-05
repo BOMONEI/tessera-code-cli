@@ -18,6 +18,10 @@ export interface ModelInfo {
   reasoning: boolean;
   /** Accepts image input. */
   images?: boolean;
+  /** Accepts audio files (wav/mp3) as input parts. */
+  audio?: boolean;
+  /** Accepts video files (mp4/webm/mov) as input parts. */
+  video?: boolean;
   /** USD per 1M tokens. */
   cost: { input: number; output: number; cacheRead: number };
 }
@@ -28,7 +32,7 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 // Used when models.dev is unreachable and nothing is cached.
 const FALLBACK: ModelInfo[] = [
-  { id: 'mimo-v2.6-flash', name: 'MiMo V2.6 Flash', format: 'chat', context: 1_048_576, output: 131_072, reasoning: true, images: true, cost: { input: 0.14, output: 0.28, cacheRead: 0.0028 } },
+  { id: 'mimo-v2.6-flash', name: 'MiMo V2.6 Flash', format: 'chat', context: 1_048_576, output: 131_072, reasoning: true, images: true, audio: true, video: true, cost: { input: 0.14, output: 0.28, cacheRead: 0.0028 } },
   { id: 'glm-5.2', name: 'GLM-5.2', format: 'chat', context: 1_000_000, output: 131_072, reasoning: true, cost: { input: 1.4, output: 4.4, cacheRead: 0.26 } },
   { id: 'kimi-k2.7-code', name: 'Kimi K2.7 Code', format: 'chat', context: 262_144, output: 262_144, reasoning: true, cost: { input: 0.95, output: 4, cacheRead: 0.19 } },
   { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', format: 'chat', context: 1_000_000, output: 384_000, reasoning: true, cost: { input: 0.15, output: 0.6, cacheRead: 0.003 } },
@@ -67,6 +71,8 @@ function toModel(id: string, m: ModelsDevModel, format: ApiFormat, provider?: st
     output: m.limit?.output ?? 32_000,
     reasoning: m.reasoning ?? false,
     images: m.modalities?.input?.includes('image') ?? false,
+    ...(m.modalities?.input?.includes('audio') ? { audio: true } : {}),
+    ...(m.modalities?.input?.includes('video') ? { video: true } : {}),
     cost: { input: m.cost?.input ?? 0, output: m.cost?.output ?? 0, cacheRead: m.cost?.cache_read ?? 0 },
   };
 }
@@ -147,7 +153,7 @@ function configuredModels(): Array<{ id: string; own: ConfiguredModel }> {
   });
 }
 
-const CONFIGURABLE = new Set(['name', 'context', 'output', 'reasoning', 'images']);
+const CONFIGURABLE = new Set(['name', 'context', 'output', 'reasoning', 'images', 'audio', 'video']);
 
 /** The catalog plus the configured models; limits set in the config win over models.dev's. */
 export function withConfiguredModels(catalog: ModelInfo[]): ModelInfo[] {

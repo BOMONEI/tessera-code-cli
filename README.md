@@ -105,7 +105,7 @@ TUI keys:
 | `/` | command menu with descriptions; after a command, its arguments (`/model`, `/mode`, `/think`, `/resume`, `/copy`). `enter` runs, `tab` completes |
 | `tab` | complete the path you are typing (`src/to` → `src/tools/`, common prefix first, then cycle the matches — they are listed under the input as you cycle); `~/` and absolute paths complete too (the real directory is listed) — a leading `/` stays a command |
 | `@` | file picker (↑↓, tab/enter to insert) |
-| `ctrl+v` | attach the clipboard image (screenshots); dragging image files into the terminal attaches them too |
+| `ctrl+v` | attach the clipboard image (screenshots); dragging image/audio/video files into the terminal attaches them too |
 | typing while the agent works | the message is delivered after the current step and steers the running turn (`↳`); if the turn was already answering, it runs next. `/` and `!` lines wait for the turn |
 | `ctrl+enter` | while the agent works: send what is typed and cut in immediately — the running step is cancelled and the message goes out at once (the turn continues; a running command is killed). `esc` still ends the whole turn |
 | `!command` | run a shell command directly; its output goes to the model with your next message (earlier `!` commands are suggested) |
@@ -164,16 +164,21 @@ only. Session switches and rewinds wait for a running turn; prompts typed meanwh
 
 ## @ mentions
 
-`@path` attaches a file (any type, including extensionless ones like `@Makefile`) and `@dir/` attaches a file listing.
+`@path` attaches a file — text files are pre-read, images/audio/video (png, jpg, gif, webp, wav, mp3, mp4, webm,
+mov) go as media parts the model can see/hear — and `@dir/` attaches a file listing.
 Bare file names with an extension (`fix median.ts`) are attached too when they exist and are small. Files over 60 KB
 or 2000 lines are attached partially and must be read before editing. Secrets (`.env*`, keys, credentials, tokens),
 paths outside the project and `.git`/`.tessera` are never attached. In `--repl` mode, Tab completes `@` mentions.
 
-## Images and documents
+## Images, audio, video and documents
 
 The agent's `read` tool looks at files the way you see them:
 
 - **Images** (png, jpg, gif, webp) are shown to the model as images.
+- **Audio** (wav, mp3) and **video** (mp4, webm, mov) are sent with the prompt as media parts — drag the file into
+  the terminal, or mention it with `@` — when the current model accepts that kind (`modalities` on models.dev; for a
+  custom endpoint set `"audio": true` / `"video": true` in its `models` entry). The model cannot `read` them as text:
+  attaching is the only way in, and a model that cannot read a kind says so instead of sending it.
 - **Documents** are read as text first: a PDF's full text (one `[page n]` block per page), a spreadsheet's every sheet
   as CSV (`[sheet: …]` markers), a Word document's plain text — the whole document in one result, no 10-pages-per-call
   splitting. Reading again with a range (`pages: "11-20"`) renders those pages as images instead: exactly as they look
@@ -211,6 +216,9 @@ from the provider's usual environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API
   "ollama":     { "baseURL": "http://127.0.0.1:8000/v1", "models": ["qwen3:32b"] }
 }
 ```
+
+A model's media input can be declared per model too: `"images": true, "audio": true, "video": true` (from models.dev's
+`modalities` when the model is listed there; a custom endpoint's model defaults to images-only unless set).
 
 `"models"` adds models models.dev does not know (a fine-tune, a model on a self-hosted server): a list of ids, or ids
 with `name`, `context`, `output`, `reasoning`, `images`, which also override models.dev's values for a listed model.

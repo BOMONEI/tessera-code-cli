@@ -14,7 +14,7 @@ const { runCommand } = await import('../src/commands.js');
 const { maskSecretInput, redactSecret, hasSecret } = await import('../src/ui/format.js');
 
 const MODELS_DEV = {
-  'opencode-go': { npm: '@ai-sdk/openai-compatible', models: { 'mimo-v2.6-flash': { name: 'MiMo', tool_call: true }, 'gpt-x': { tool_call: true } } },
+  'opencode-go': { npm: '@ai-sdk/openai-compatible', models: { 'mimo-v2.6-flash': { name: 'MiMo', tool_call: true, modalities: { input: ['text', 'image', 'audio', 'video'] } }, 'gpt-x': { tool_call: true } } },
   openai: { npm: '@ai-sdk/openai', models: { 'gpt-5': { name: 'GPT-5', tool_call: true, limit: { context: 400000 }, cost: { input: 1.25, output: 10 } } } },
   anthropic: { models: { 'claude-sonnet-4-5': { tool_call: true } } },
   openrouter: { models: { 'anthropic/claude-sonnet-4.5': { tool_call: true }, 'no/tools': { tool_call: false } } },
@@ -116,6 +116,18 @@ describe('catalog', () => {
     expect(usableModels(all).map((m) => m.id)).toEqual(expect.arrayContaining(['ollama/qwen3:32b', 'openai/my-finetune']));
     setProviderSettings({});
     expect(withConfiguredModels(catalog)).toBe(catalog);
+  });
+
+  it('reads media capabilities from modalities and from the config', async () => {
+    expect(catalog.find((m) => m.id === 'mimo-v2.6-flash')).toMatchObject({ images: true, audio: true, video: true });
+    expect(catalog.find((m) => m.id === 'gpt-x')).toMatchObject({ images: false });
+    const { modelSees } = await import('../src/agent/media.js');
+    expect(modelSees(catalog.find((m) => m.id === 'mimo-v2.6-flash')!, 'audio/mp3')).toBe(true);
+    expect(modelSees(catalog.find((m) => m.id === 'gpt-x')!, 'video/mp4')).toBe(false);
+    setProviderSettings({ tessera: { apiKey: 'k', baseURL: 'https://gw.example/api/llm', models: { 'mimo-v2.6-flash': { context: 1048576, audio: true, video: true } } } });
+    const custom = withConfiguredModels(catalog).find((m) => m.id === 'tessera/mimo-v2.6-flash')!;
+    expect(custom).toMatchObject({ context: 1048576, audio: true, video: true });
+    setProviderSettings({});
   });
 
   it('allows any Go model (non-ZDR ones only warn) and any known provider', () => {
