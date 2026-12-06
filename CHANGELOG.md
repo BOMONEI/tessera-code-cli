@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.1 — 2026-12-07
+
+### Added
+- **`/serve` command in the TUI.** Starts the remote-control serve in the background (detached — it keeps
+  running after the TUI closes) and prints the pairing URL as a scannable QR plus the plain link. If serve is
+  already running it says so instead of spawning a second one, and without `remote.relay` in config it explains
+  the one-time `tessera serve --relay <url> --relay-token <token>` setup rather than starting a local-only
+  instance. QR rendering reuses the existing `uqr` dependency (no new runtime deps); relay-mode URLs are
+  preferred over local ones with a 300 ms settle so the relay QR is what gets scanned.
+
 ## 0.8.0 — 2026-12-07
 
 ### Added

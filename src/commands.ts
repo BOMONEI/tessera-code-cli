@@ -177,6 +177,38 @@ function pct(n: number, of: number): string {
 
 export const BUILTIN_COMMANDS: SlashCommand[] = [
   {
+    name: 'serve',
+    description: 'start `tessera-code serve` in the background and show the phone pairing QR (relay required)',
+    async run(app) {
+      const { qrFor, serveRunning, spawnDetachedServe } = await import('./remote/spawnServe.js');
+      const { remoteSettings } = await import('./remote/daemon.js');
+      let port: number;
+      try {
+        port = (await remoteSettings(app.ctx.cwd)).port;
+      } catch (e) {
+        return { output: `✗ ${(e as Error).message}` };
+      }
+      if (await serveRunning(port)) {
+        return { output: 'serve is already running on this computer (127.0.0.1:' + port + '). A pairing link is only printed where it runs: go to that terminal (or restart it) and press p for a new one.' };
+      }
+      try {
+        const settings = await remoteSettings(app.ctx.cwd);
+        if (!settings.relay) {
+          return {
+            output:
+              'Phone pairing needs the relay once (the local URL would only scan from this computer). On a server of yours run `tessera-code relay` to get a token, then here:\n' +
+              '  tessera-code serve --relay https://relay.example.com --relay-token <token>\n' +
+              'It stores the relay in config.json and keeps serving in the background; run /serve again afterwards for the QR.',
+          };
+        }
+        const { pid, url } = await spawnDetachedServe();
+        return { output: `serve started in the background (pid ${pid}), keeps running after this UI closes.\nPair a phone (one device, valid 10 minutes):\n${url}\n${await qrFor(url)}` };
+      } catch (e) {
+        return { output: `✗ ${(e as Error).message}` };
+      }
+    },
+  },
+  {
     name: 'help',
     description: 'list commands',
     async run(app) {

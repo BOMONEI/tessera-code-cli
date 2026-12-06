@@ -320,6 +320,16 @@ serving through the relay right away (the two options always go together; the to
 phone. Everything between the phone and the computer is end-to-end encrypted (ECDH P-256, AES-256-GCM): the relay
 forwards ciphertext and cannot read or alter it. The phone keeps its key in the browser, unextractable.
 
+With a relay configured, `/serve` in the TUI does the same in one step: it checks whether `serve` is already running
+on this computer, and if not starts it in the background — detached, so it keeps running after the TUI closes — and
+shows the fresh pairing URL with a QR code to scan. When `serve` is already running it points you to the terminal
+where it runs (press `p` there for a new pairing link). Without a relay nothing is started: pairing a phone needs the
+relay, so `/serve` shows the one-time setup instead:
+
+```sh
+tessera-code serve --relay https://relay.example.com --relay-token <token>
+```
+
 Safeguards: the server answers only requests for its own host name, from its own page, with a paired device's
 token; the page cannot load anything from elsewhere (model output is shown with HTML escaped). Remote changes stay in
 the session and never alter this computer's setup: a session never runs in `dangerous` mode (it falls back to
