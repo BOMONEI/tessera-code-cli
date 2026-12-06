@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
+import { chmod, mkdir, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { GLOBAL_CONFIG, HOME_DIR } from '../config.js';
@@ -49,6 +50,41 @@ function relaySettings(value: unknown): { url: string; token: string } {
   const local = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
   if (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) throw new Error('"remote.relay.url" must start with https://');
   return { url: url.origin, token: r.token };
+}
+
+/**
+ * Validates `serve --relay/--relay-token`: both must be given together, the URL follows the same rules as
+ * "remote.relay.url" in config.json (HTTPS, except localhost for testing) and the token is at least 32 characters,
+ * like `tessera-code relay` requires. Returns the normalized relay, or undefined when neither option is given.
+ */
+export function parseRelayOptions(opts: { relay?: string; relayToken?: string }): { url: string; token: string } | undefined {
+  if ((opts.relay === undefined) !== (opts.relayToken === undefined)) {
+    throw new Error('--relay and --relay-token must be used together: `tessera-code serve --relay https://relay.example.com --relay-token <token>`');
+  }
+  if (opts.relay === undefined) return undefined;
+  const token = opts.relayToken as string;
+  if (token.length < 32) throw new Error('The relay token must be at least 32 characters (e.g. `openssl rand -base64 32`).');
+  const { url } = relaySettings({ url: opts.relay, token });
+  return { url, token };
+}
+
+/** Saves the relay as "remote.relay" in ~/.tessera-code/config.json (read-modify-write, atomic like saveApiKey). */
+export async function saveRelay(relay: { url: string; token: string }): Promise<void> {
+  let json: Record<string, unknown>;
+  try {
+    json = JSON.parse(await readFile(GLOBAL_CONFIG, 'utf8'));
+  } catch (e) {
+    if (existsSync(GLOBAL_CONFIG)) throw new Error(`Invalid JSON in ${GLOBAL_CONFIG}: ${(e as Error).message}`);
+    json = {};
+  }
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) throw new Error(`Invalid JSON in ${GLOBAL_CONFIG}: expected an object.`);
+  const remote = (json.remote && typeof json.remote === 'object' && !Array.isArray(json.remote) ? json.remote : {}) as Record<string, unknown>;
+  json.remote = { ...remote, relay };
+  await mkdir(HOME_DIR, { recursive: true });
+  const tmp = `${GLOBAL_CONFIG}.${process.pid}.tmp`;
+  await writeFile(tmp, JSON.stringify(json, null, 2) + '\n', { mode: 0o600 });
+  await rename(tmp, GLOBAL_CONFIG);
+  await chmod(GLOBAL_CONFIG, 0o600);
 }
 
 /** The sessions `tessera-code serve` keeps open, each driven by a SessionController. */
@@ -171,6 +207,7 @@ export async function serve(opts: ServeOptions): Promise<void> {
   };
   opts.log(`tessera-code serve: http://127.0.0.1:${server.port}`);
   opts.log(`Sessions may open in: ${settings.roots.join(', ')}`);
+  if (settings.relay) opts.log(`relay: ${settings.relay.url} (paired browser URL below)`);
   const wholeRoot = (r: string) => r === homedir() || r === '/' || /^[A-Za-z]:[\\/]?$/.test(r);
   if (settings.roots.some(wholeRoot)) {
     opts.log(`⚠ That includes your whole ${settings.roots.some((r) => r === homedir()) ? 'home directory' : 'disk'}; set "remote.roots" in ${GLOBAL_CONFIG} to the projects you want.`);

@@ -307,7 +307,10 @@ devices. Settings in `~/.tessera-code/config.json` (never from a project):
 `127.0.0.1` only.
 
 From a phone, anywhere: run `tessera-code relay` on a server of yours (a small VPS behind Caddy for HTTPS; setup in
-[docs/remote-control.md](docs/remote-control.md#27-deploying-the-relay-on-a-vps)) and add it on the computer:
+[docs/remote-control.md](docs/remote-control.md#27-deploying-the-relay-on-a-vps)) and add it on the computer — either
+the `"relay"` setting below, or one command:
+`tessera-code serve --relay https://relay.example.com --relay-token <token>` stores it in `config.json` and starts
+serving through the relay right away (the two options always go together; the token is at least 32 characters).
 
 ```json
 { "remote": { "roots": ["~/work"], "relay": { "url": "https://relay.example.com", "token": "…" } } }

@@ -212,9 +212,13 @@ program
   .description('keep running in the background and let a paired browser drive sessions (remote control; 127.0.0.1 only)')
   .option('--port <port>', 'port to listen on (default: "remote.port" in config.json, else 8723)', (v) => Number(v))
   .option('--forget-devices', 'unpair every paired browser before starting')
-  .action(async (opts: { port?: number; forgetDevices?: boolean }) => {
+  .option('--relay <url>', 'relay HTTPS origin (e.g. https://relay.example.com); stored as "remote.relay" in config.json')
+  .option('--relay-token <token>', 'relay token (use together with --relay; at least 32 characters, see `tessera-code relay`)')
+  .action(async (opts: { port?: number; forgetDevices?: boolean; relay?: string; relayToken?: string }) => {
     if (opts.port !== undefined && !(Number.isInteger(opts.port) && opts.port >= 0 && opts.port <= 65535)) throw new Error('--port must be a port number');
-    const { serve } = await import('./remote/daemon.js');
+    const { serve, parseRelayOptions, saveRelay } = await import('./remote/daemon.js');
+    const relay = parseRelayOptions(opts);
+    if (relay) await saveRelay(relay);
     await serve({ port: opts.port, forgetDevices: opts.forgetDevices, log: (line) => stderr.write(`${line}\n`) });
     process.exit(); // MCP servers and pooled connections of closed sessions must not keep the process alive
   });

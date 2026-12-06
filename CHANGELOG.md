@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0 — 2026-12-07
+
+### Added
+- **`tessera serve --relay <url> --relay-token <token>`** — set up relay-mode remote control with a single command.
+  The values are validated (both options required, token ≥ 32 chars, https for any non-local host) and persisted to
+  `config.json` under `remote.relay` (atomic 0o600 write, same pattern as `tessera auth`), so every later
+  `tessera serve` starts in relay mode without touching the config by hand. The serve banner now states the relay
+  mode explicitly. `docs/agent-remote-control.md` on the chat app side walks through the pairing flow.
+
 ## 0.7.46 — 2026-12-01
 
 ### Added
