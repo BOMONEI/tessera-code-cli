@@ -1,0 +1,105 @@
+/**
+ * `/serve` without a relay: signs in with the AI Chat account (src/account.ts) and registers this computer at the
+ * backend, which returns the relay (URL + token) to save as "remote.relay" and a device row for the device list.
+ * Registration is idempotent per daemon key: the ECDH key from remote.json is reused, so running /serve again
+ * updates the same registration and issues a fresh one-time pairing code.
+ */
+import { hostname, platform } from 'node:os';
+import { accountRefreshDue, loginAccount, normalizeServer, refreshAccount, saveAccount } from '../account.js';
+import type { AccountState, Config } from '../config.js';
+import { DEVICES_FILE, relaySettings } from './daemon.js';
+import { Devices, printable } from './devices.js';
+import { exportPublic, keyId } from './e2e.js';
+
+/** The backend used when no account is saved yet (the AI Chat deployment this CLI ships with). */
+export const DEFAULT_ACCOUNT_SERVER = 'https://20120816.xyz';
+
+/** The registration request; the field names are the backend's contract and must not be renamed. */
+export interface AgentRegistrationRequest {
+  /** This computer's public key id on the relay (22 characters of base64url). */
+  daemon_id: string;
+  /** The daemon's raw public key, base64url (65 bytes, uncompressed P-256 point). */
+  daemon_pub: string;
+  /** Where the device list shows this computer (hostname · platform). */
+  name: string;
+  /** The one-time code this serve accepts for its first pairing (32 bytes base64url, valid 10 minutes). */
+  pairing_code: string;
+}
+
+/** The backend's answer: the relay to serve through, and the device row it now keeps. */
+export interface AgentRegistration {
+  relay: { url: string; token: string };
+  device: { id: string; name: string };
+}
+
+/** A registration failure with the HTTP status attached (401 means the account tokens are dead — sign in again). */
+export class AgentRegisterError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+    this.name = 'AgentRegisterError';
+  }
+}
+
+export interface RegisterOptions {
+  fetch?: typeof fetch;
+  /** Drives the sign-in in tests instead of opening the browser. */
+  onAuthorize?: (url: string) => void | Promise<void>;
+}
+
+/** The account to register with: the saved one (renewed when it is due), or a fresh sign-in on the saved server, else the default one. */
+export async function ensureAccount(config: Config, opts: RegisterOptions = {}): Promise<AccountState> {
+  const existing = config.account;
+  if (existing?.accessToken) {
+    if (accountRefreshDue(existing)) {
+      const fresh = await refreshAccount(existing, opts.fetch);
+      if (fresh) {
+        await saveAccount(config, fresh);
+        return fresh;
+      }
+      // The refresh could not run (offline or refused): the register call decides — a 401 there says to sign in again.
+    }
+    return existing;
+  }
+  const account = await loginAccount(existing?.server ?? DEFAULT_ACCOUNT_SERVER, { fetch: opts.fetch, onAuthorize: opts.onAuthorize });
+  await saveAccount(config, account);
+  return account;
+}
+
+/** POSTs the registration; the answer's relay is normalized (HTTPS origin) exactly like a hand-written one would be. */
+export async function registerAgent(account: AccountState, req: AgentRegistrationRequest, fetchFn: typeof fetch = fetch): Promise<AgentRegistration> {
+  const server = normalizeServer(account.server);
+  let r: Response;
+  try {
+    r = await fetchFn(`${server}/api/agents/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${account.accessToken}` },
+      body: JSON.stringify(req),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (e) {
+    throw new AgentRegisterError(`Could not reach ${server} (${(e as Error).message}) — check the network and run /serve again.`);
+  }
+  if (r.status === 401) throw new AgentRegisterError('The account sign-in is expired or invalid — run /account login <server>, then /serve again.', 401);
+  if (!r.ok) throw new AgentRegisterError(`${server} refused the agent registration (HTTP ${r.status}).`, r.status);
+  const j = (await r.json().catch(() => undefined)) as { relay?: { url?: unknown; token?: unknown }; device?: { id?: unknown; name?: unknown } } | undefined;
+  if (typeof j?.relay?.url !== 'string' || typeof j.relay.token !== 'string' || !j.relay.token || typeof j.device?.id !== 'string' || typeof j.device?.name !== 'string') {
+    throw new AgentRegisterError(`${server} sent an unexpected agent registration answer (HTTP ${r.status}).`, r.status);
+  }
+  return { relay: relaySettings({ url: j.relay.url, token: j.relay.token }), device: { id: j.device.id, name: j.device.name } };
+}
+
+/** Everything /serve needs when it has no relay: the account, this computer's daemon key, a one-time pairing code, and the backend's relay. */
+export async function registerServeRelay(config: Config, opts: RegisterOptions = {}): Promise<AgentRegistration & { pairingCode: string }> {
+  const account = await ensureAccount(config, opts);
+  const devices = await Devices.load(DEVICES_FILE);
+  const key = await devices.daemonKey(); // created and saved on first use; reused afterwards (idempotent registration)
+  const daemonPub = await exportPublic(key.publicKey);
+  const daemonId = await keyId(daemonPub);
+  const pairingCode = devices.newPairingCode(); // 32 bytes base64url, the same shape the pairing links carry
+  const name = printable(`${hostname()} · ${platform()}`);
+  const assigned = await registerAgent(account, { daemon_id: daemonId, daemon_pub: daemonPub, name, pairing_code: pairingCode }, opts.fetch);
+  return { ...assigned, pairingCode };
+}

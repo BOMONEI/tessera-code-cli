@@ -37,7 +37,7 @@ export async function remoteSettings(cwd: string): Promise<RemoteSettings> {
   return { port: port as number, roots: (roots as string[]).map((r) => resolve(expand(r))), ...(remote.relay === undefined ? {} : { relay: relaySettings(remote.relay) }) };
 }
 
-function relaySettings(value: unknown): { url: string; token: string } {
+export function relaySettings(value: unknown): { url: string; token: string } {
   const r = (value ?? {}) as { url?: unknown; token?: unknown };
   if (typeof r.url !== 'string' || typeof r.token !== 'string' || !r.token) throw new Error('Invalid "remote.relay" in config: use { "url": "https://…", "token": "…" }.');
   let url: URL;
@@ -171,6 +171,8 @@ export class Daemon implements Hub {
 export interface ServeOptions {
   port?: number;
   forgetDevices?: boolean;
+  /** The pairing code /serve issued at registration: used for the first link, then fresh codes again. */
+  pairingCode?: string;
   log: (line: string) => void;
 }
 
@@ -195,8 +197,16 @@ export async function serve(opts: ServeOptions): Promise<void> {
       pairUrl: (code) => `${url}/#d=${daemonId}&k=${daemonPub}&p=${code}`,
     };
   }
+  let seeded: string | undefined = opts.pairingCode;
   const pairing = async (intro: string) => {
-    const code = devices.newPairingCode();
+    let code: string;
+    if (seeded) {
+      devices.seedPairingCode(seeded);
+      code = seeded;
+      seeded = undefined; // once shown, a fresh code on the next press (the seeded one stays one-time)
+    } else {
+      code = devices.newPairingCode();
+    }
     opts.log(`${intro} (one device, valid 10 minutes):`);
     opts.log(`  this computer: http://127.0.0.1:${server.port}/#pair=${code}`);
     if (relay) {

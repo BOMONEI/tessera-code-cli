@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.2 — 2026-12-07
+
+### Changed
+- **`/serve` sets up the relay by itself when none is configured** (instead of printing the manual
+  `serve --relay …` steps): it signs in with your AI Chat account — the saved one from `/account login`, or a
+  browser sign-in window when there is none — registers this computer at the account's backend
+  (`POST /api/agents/register`, idempotent per daemon key, so re-running updates one row and issues a fresh
+  one-time pairing code), stores the relay it returns as `remote.relay`, and starts serving through it with the
+  usual QR. The seeded code is accepted by the spawned serve's first link (`serve --pairing-code`, used once,
+  then fresh codes again). An expired sign-in says to run `/account login` again; the manual relay setup still
+  works.
+
+
 ## 0.8.1 — 2026-12-07
 
 ### Added

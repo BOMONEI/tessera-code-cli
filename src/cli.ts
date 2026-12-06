@@ -214,12 +214,13 @@ program
   .option('--forget-devices', 'unpair every paired browser before starting')
   .option('--relay <url>', 'relay HTTPS origin (e.g. https://relay.example.com); stored as "remote.relay" in config.json')
   .option('--relay-token <token>', 'relay token (use together with --relay; at least 32 characters, see `tessera-code relay`)')
-  .action(async (opts: { port?: number; forgetDevices?: boolean; relay?: string; relayToken?: string }) => {
+  .option('--pairing-code <code>', 'pairing code issued at /serve registration (internal; used once, then fresh codes again)')
+  .action(async (opts: { port?: number; forgetDevices?: boolean; relay?: string; relayToken?: string; pairingCode?: string }) => {
     if (opts.port !== undefined && !(Number.isInteger(opts.port) && opts.port >= 0 && opts.port <= 65535)) throw new Error('--port must be a port number');
     const { serve, parseRelayOptions, saveRelay } = await import('./remote/daemon.js');
     const relay = parseRelayOptions(opts);
     if (relay) await saveRelay(relay);
-    await serve({ port: opts.port, forgetDevices: opts.forgetDevices, log: (line) => stderr.write(`${line}\n`) });
+    await serve({ port: opts.port, forgetDevices: opts.forgetDevices, pairingCode: opts.pairingCode, log: (line) => stderr.write(`${line}\n`) });
     process.exit(); // MCP servers and pooled connections of closed sessions must not keep the process alive
   });
 

@@ -77,6 +77,12 @@ export class Devices {
     return code;
   }
 
+  /** Uses a code chosen elsewhere (issued at /serve and stored with the account) instead of a fresh one: same one-time, 10-minute rules. */
+  seedPairingCode(code: string, now = Date.now()): void {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(code)) throw new Error('Invalid pairing code: expected 32 bytes as base64url.');
+    this.pairing = { code, until: now + PAIRING_MS };
+  }
+
   /** Pairs a device with the current code; returns its token, or undefined for a wrong or used code. */
   async pair(code: string, name: string, now = Date.now()): Promise<string | undefined> {
     const p = this.pairing;

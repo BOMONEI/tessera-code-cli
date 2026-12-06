@@ -178,10 +178,10 @@ function pct(n: number, of: number): string {
 export const BUILTIN_COMMANDS: SlashCommand[] = [
   {
     name: 'serve',
-    description: 'start `tessera-code serve` in the background and show the phone pairing QR (relay required)',
+    description: 'start `tessera-code serve` in the background and show the phone pairing QR (registers a relay through the account when none is set)',
     async run(app) {
       const { qrFor, serveRunning, spawnDetachedServe } = await import('./remote/spawnServe.js');
-      const { remoteSettings } = await import('./remote/daemon.js');
+      const { remoteSettings, saveRelay } = await import('./remote/daemon.js');
       let port: number;
       try {
         port = (await remoteSettings(app.ctx.cwd)).port;
@@ -193,16 +193,30 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       }
       try {
         const settings = await remoteSettings(app.ctx.cwd);
+        let args = ['serve'];
+        let registered: string | undefined;
         if (!settings.relay) {
-          return {
-            output:
-              'Phone pairing needs the relay once (the local URL would only scan from this computer). On a server of yours run `tessera-code relay` to get a token, then here:\n' +
-              '  tessera-code serve --relay https://relay.example.com --relay-token <token>\n' +
-              'It stores the relay in config.json and keeps serving in the background; run /serve again afterwards for the QR.',
-          };
+          // No relay yet: register this computer with the AI Chat account instead of showing setup steps.
+          // The backend hands out a relay and a one-time pairing code; registration is idempotent per daemon key.
+          const { registerServeRelay, AgentRegisterError } = await import('./remote/register.js');
+          let pairingCode: string;
+          let device: { id: string; name: string };
+          try {
+            const { relay, device: d, pairingCode: code } = await registerServeRelay(app.config);
+            device = d;
+            pairingCode = code;
+            await saveRelay(relay);
+          } catch (e) {
+            if (e instanceof AgentRegisterError && e.status === 401) {
+              return { output: '✗ The account sign-in is expired or invalid — run /account login <server>, then /serve again.' };
+            }
+            throw e;
+          }
+          args = ['serve', '--pairing-code', pairingCode]; // the spawned serve accepts this code for its first link
+          registered = `\nRegistered this computer as "${device.name}" (${device.id}) with your account; the relay is saved in config.json.`;
         }
-        const { pid, url } = await spawnDetachedServe();
-        return { output: `serve started in the background (pid ${pid}), keeps running after this UI closes.\nPair a phone (one device, valid 10 minutes):\n${url}\n${await qrFor(url)}` };
+        const { pid, url } = await spawnDetachedServe({ args });
+        return { output: `serve started in the background (pid ${pid}), keeps running after this UI closes.${registered ?? ''}\nPair a phone (one device, valid 10 minutes):\n${url}\n${await qrFor(url)}` };
       } catch (e) {
         return { output: `✗ ${(e as Error).message}` };
       }
