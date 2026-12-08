@@ -4,7 +4,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { chmod, mkdir, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { GLOBAL_CONFIG, HOME_DIR } from '../config.js';
+import { GLOBAL_CONFIG, HOME_DIR, type AccountState } from '../config.js';
 import { SessionController } from './controller.js';
 import { Devices } from './devices.js';
 import type { SessionList, SessionState, StoredSession } from './protocol.js';
@@ -85,6 +85,38 @@ export async function saveRelay(relay: { url: string; token: string }): Promise<
   await writeFile(tmp, JSON.stringify(json, null, 2) + '\n', { mode: 0o600 });
   await rename(tmp, GLOBAL_CONFIG);
   await chmod(GLOBAL_CONFIG, 0o600);
+}
+
+/** The saved AI Chat account (global config.json) when someone signed in on this machine, else undefined. */
+export async function savedAccount(): Promise<AccountState | undefined> {
+  try {
+    const json = JSON.parse(await readFile(GLOBAL_CONFIG, 'utf8')) as { account?: { accessToken?: unknown } };
+    const a = json.account;
+    return a && typeof a === 'object' && typeof a.accessToken === 'string' && a.accessToken ? (a as AccountState) : undefined;
+  } catch {
+    return undefined; // no or unreadable config: serve runs unregistered (manual pairing still works)
+  }
+}
+
+export interface ServeRegistration {
+  relay: { url: string; token: string };
+  device: { id: string; name: string };
+  /** The one-time pairing code that was registered; serve seeds it so the backend's stored code pairs right away. */
+  pairingCode: string;
+}
+
+/**
+ * Registers this computer at the backend on serve start, with the saved account: the same idempotent registration
+ * `/serve` does, so a daemon restart renews the pairing code and the backend can re-pair with the code it stored.
+ * The account is trusted to have an access token (callers gate on `savedAccount()`); `registerServeRelay` reuses
+ * this machine's daemon key, so the same registration (device row) is updated, not duplicated. The fetch is cut
+ * off after 10 seconds: serve must not wait on a dead network.
+ */
+export async function serveStartRegistration(account: AccountState, fetchFn: typeof fetch = fetch): Promise<ServeRegistration> {
+  const { registerServeRelay } = await import('./register.js');
+  const limited: typeof fetch = (input, init) => fetchFn(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(10_000) });
+  // A minimal config shell is enough: ensureAccount renews the tokens through it when they are due.
+  return registerServeRelay({ account } as Parameters<typeof registerServeRelay>[0], { fetch: limited });
 }
 
 /** The sessions `tessera-code serve` keeps open, each driven by a SessionController. */
@@ -173,6 +205,9 @@ export interface ServeOptions {
   forgetDevices?: boolean;
   /** The pairing code /serve issued at registration: used for the first link, then fresh codes again. */
   pairingCode?: string;
+  /** Test hooks: the fetch for the start registration, and a signal that stops serve (like SIGINT would). */
+  fetch?: typeof fetch;
+  signal?: AbortSignal;
   log: (line: string) => void;
 }
 
@@ -183,21 +218,40 @@ export async function serve(opts: ServeOptions): Promise<void> {
   if (opts.forgetDevices) await devices.revokeAll();
   const daemon = new Daemon(settings.roots);
   const server = await startServer(daemon, devices, { port: opts.port ?? settings.port });
+  // Self-registration (daemon-restart self-healing): with a saved account, re-register with the backend —
+  // idempotent per daemon key — so the fresh pairing code it issues is seeded here and the backend's stored
+  // code pairs immediately, without a /serve from the TUI. A failure (offline, expired account) is one
+  // warning line: serve keeps running and manual pairing still works.
+  // When /serve just registered and spawned this daemon, it passes its own pairing code (--pairing-code):
+  // registering again would mint a different code than the one seeded, so the hook steps aside there.
+  let registered: ServeRegistration | undefined;
+  const account = await savedAccount();
+  if (account && !opts.pairingCode) {
+    try {
+      registered = await serveStartRegistration(account, opts.fetch);
+      await saveRelay(registered.relay);
+      opts.log(`registered with ${account.server} (device ${registered.device.id})`);
+    } catch (e) {
+      opts.log(`⚠ self-registration failed: ${(e as Error).message}`);
+    }
+  }
+  // The backend's answer is authoritative when it came; the saved relay is the fallback (and what manual /serve wrote).
+  const relayConf = registered?.relay ?? settings.relay;
   let relay: { link: Link; pairUrl: (code: string) => string } | undefined;
-  if (settings.relay) {
+  if (relayConf) {
     const { startLink } = await import('./link.js');
     const { exportPublic, keyId } = await import('./e2e.js');
     const daemonKey = await devices.daemonKey();
     const daemonPub = await exportPublic(daemonKey.publicKey);
     const daemonId = await keyId(daemonPub);
-    const { url, token } = settings.relay;
+    const { url, token } = relayConf;
     relay = {
       link: startLink({ relay: url, token, daemonKey, daemonPub, daemonId, hub: daemon, devices, log: opts.log }),
       // Everything after "#" stays in the phone: the relay never sees the key or the pairing code.
       pairUrl: (code) => `${url}/#d=${daemonId}&k=${daemonPub}&p=${code}`,
     };
   }
-  let seeded: string | undefined = opts.pairingCode;
+  let seeded: string | undefined = opts.pairingCode ?? registered?.pairingCode;
   const pairing = async (intro: string) => {
     let code: string;
     if (seeded) {
@@ -217,7 +271,7 @@ export async function serve(opts: ServeOptions): Promise<void> {
   };
   opts.log(`tessera-code serve: http://127.0.0.1:${server.port}`);
   opts.log(`Sessions may open in: ${settings.roots.join(', ')}`);
-  if (settings.relay) opts.log(`relay: ${settings.relay.url} (paired browser URL below)`);
+  if (relayConf) opts.log(`relay: ${relayConf.url} (paired browser URL below)`);
   const wholeRoot = (r: string) => r === homedir() || r === '/' || /^[A-Za-z]:[\\/]?$/.test(r);
   if (settings.roots.some(wholeRoot)) {
     opts.log(`⚠ That includes your whole ${settings.roots.some((r) => r === homedir()) ? 'home directory' : 'disk'}; set "remote.roots" in ${GLOBAL_CONFIG} to the projects you want.`);
@@ -243,6 +297,7 @@ export async function serve(opts: ServeOptions): Promise<void> {
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
     process.once('SIGHUP', stop);
+    opts.signal?.addEventListener('abort', stop, { once: true });
     if (process.stdin.isTTY) {
       opts.log('Keys: p = new pairing link, q = quit');
       process.stdin.setRawMode(true);

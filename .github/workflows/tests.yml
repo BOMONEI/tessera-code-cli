@@ -1,4 +1,5 @@
-# Runs the test suite on every push to main (and PRs), on Linux and Windows. The release workflow only runs on
+# Runs the test suite on every push to main (and PRs), on Linux, Windows and macOS (pbcopy, notifications and
+# kitty-keyboard paths are macOS-specific). The release workflow only runs on
 # tags, so this is what catches a regression before it ships. Failures are reported as an issue with the test
 # output tail, so the cause is readable without shell access to the runners.
 name: tests
@@ -22,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5

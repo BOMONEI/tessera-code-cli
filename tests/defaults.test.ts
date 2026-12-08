@@ -82,3 +82,22 @@ describe('permission mode changes are global', () => {
     expect(calls).toEqual(['acceptEdits']);
   });
 });
+
+describe('config validation', () => {
+  it('refuses a non-numeric contextLimit instead of silently disabling auto-compaction', async () => {
+    writeFileSync(GLOBAL_CONFIG, JSON.stringify({ model: 'm', contextLimit: 'auto' }));
+    await expect(loadConfig(project(), { trusted: false })).rejects.toThrow(/"contextLimit"/);
+  });
+
+  it('refuses a non-numeric maxSteps and notifyAfterSeconds the same way', async () => {
+    writeFileSync(GLOBAL_CONFIG, JSON.stringify({ model: 'm', maxSteps: 'lots' }));
+    await expect(loadConfig(project(), { trusted: false })).rejects.toThrow(/"maxSteps"/);
+    writeFileSync(GLOBAL_CONFIG, JSON.stringify({ model: 'm', notifyAfterSeconds: 'soon' }));
+    await expect(loadConfig(project(), { trusted: false })).rejects.toThrow(/"notifyAfterSeconds"/);
+  });
+
+  it('refuses a config.json that is valid JSON but not an object (every setting would silently default)', async () => {
+    writeFileSync(GLOBAL_CONFIG, JSON.stringify([1, 2]));
+    await expect(loadConfig(project(), { trusted: false })).rejects.toThrow(/expected a JSON object/);
+  });
+});

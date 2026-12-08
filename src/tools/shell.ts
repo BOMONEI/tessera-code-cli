@@ -15,7 +15,21 @@ export async function runShell(command: string, cwd: string, timeoutMs: number, 
     const child = spawn(argv[0]!, [...argv.slice(1), command], { cwd, env: { ...process.env, TESSERA_CODE: '1' }, detached: true });
     let output = '';
     let timedOut = false;
-    const kill = () => killTree(child);
+    let killed = false;
+    const kill = () => {
+      killed = true;
+      killTree(child);
+      startReaper();
+    };
+    // A detached grandchild holding the stdio pipes can keep 'close' from ever firing after the kill:
+    // resolve instead of hanging the turn forever.
+    let reaper: NodeJS.Timeout | undefined;
+    const startReaper = () => {
+      reaper ??= setTimeout(() => {
+        reaper = undefined;
+        resolve({ code: child.exitCode ?? null, output: `${output}${output ? '\n' : ''}[the command did not exit after being killed]`, timedOut });
+      }, 3000);
+    };
     const timer = setTimeout(() => {
       timedOut = true;
       kill();
@@ -32,11 +46,13 @@ export async function runShell(command: string, cwd: string, timeoutMs: number, 
     child.on('error', (e) => {
       // spawn itself failed (missing interpreter): report it instead of crashing the process.
       clearTimeout(timer);
+      if (reaper) clearTimeout(reaper);
       signal?.removeEventListener('abort', kill);
       resolve({ code: null, output: `${output}${output ? '\n' : ''}[could not run the shell: ${e.message}]`, timedOut: false });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      if (reaper) clearTimeout(reaper);
       signal?.removeEventListener('abort', kill);
       resolve({ code, output, timedOut });
     });

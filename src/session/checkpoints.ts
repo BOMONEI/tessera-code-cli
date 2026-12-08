@@ -84,6 +84,8 @@ export class Checkpoints {
     const later = this.list.filter((c) => c.turn >= cp.turn);
     const result: RewindResult & { messages?: ModelMessage[] } = { files: [], conversation: false };
     let safety: Checkpoint | undefined;
+    /** Appends the safety checkpoint (the rewind itself becomes undoable); defined per restore run. */
+    let recordSafety = async (): Promise<void> => {};
     if (mode !== 'conversation') {
       const original = new Map<string, string | undefined>();
       for (const c of later) for (const f of c.files) if (!original.has(f.path)) original.set(f.path, f.blob);
@@ -92,16 +94,35 @@ export class Checkpoints {
       for (const path of original.keys()) {
         safety.files.push(existsSync(path) ? { path, blob: await this.store().saveBlob(await readFile(path)) } : { path });
       }
-      for (const [path, blob] of original) {
-        const rel = relative(this.cwd, path) || path;
-        if (blob === undefined) {
-          await rm(path, { force: true });
-          result.files.push(`${rel} (deleted)`);
-        } else {
-          await mkdir(dirname(path), { recursive: true });
-          await writeFile(path, await this.store().readBlob(blob));
-          result.files.push(rel);
+      // The safety checkpoint is recorded even if the restore loop fails midway: files may already be
+      // half-restored, and without it that state would have no /undo to go back to.
+      recordSafety = async () => {
+        if (!safety?.files.length) return;
+        safety.turn = (this.list.at(-1)?.turn ?? 0) + 1;
+        if (result.messages) {
+          safety.index = result.messages.length;
+          safety.anchor = historyAnchor(result.messages);
         }
+        this.list.push(safety);
+        await this.store().addCheckpoint(safety);
+        result.redo = true;
+        safety = undefined; // appended; the tail below must not append it twice
+      };
+      try {
+        for (const [path, blob] of original) {
+          const rel = relative(this.cwd, path) || path;
+          if (blob === undefined) {
+            await rm(path, { force: true });
+            result.files.push(`${rel} (deleted)`);
+          } else {
+            await mkdir(dirname(path), { recursive: true });
+            await writeFile(path, await this.store().readBlob(blob));
+            result.files.push(rel);
+          }
+        }
+      } catch (e) {
+        await recordSafety();
+        throw e;
       }
     }
     if (mode !== 'code' && this.reachable(cp, history)) {
@@ -114,16 +135,7 @@ export class Checkpoints {
       this.list = this.list.filter((c) => c.turn < cp.turn);
       await this.store().markRewind(cp.turn);
     }
-    if (safety?.files.length) {
-      safety.turn = (this.list.at(-1)?.turn ?? 0) + 1;
-      if (result.messages) {
-        safety.index = result.messages.length;
-        safety.anchor = historyAnchor(result.messages);
-      }
-      this.list.push(safety);
-      await this.store().addCheckpoint(safety);
-      result.redo = true;
-    }
+    if (safety?.files.length) await recordSafety();
     return result;
   }
 

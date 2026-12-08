@@ -6,8 +6,8 @@ export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypass' | 'da
 export type Decision = 'allow-once' | 'allow-session' | 'allow-always' | 'deny';
 
 export interface PermissionRequest {
-  /** Tool category: "edit" covers write/edit, "bash" covers shell. */
-  tool: 'edit' | 'bash' | 'webfetch' | 'mcp';
+  /** Tool category: "edit" covers write/edit, "bash" covers shell, "read" a sensitive file read. */
+  tool: 'edit' | 'bash' | 'webfetch' | 'mcp' | 'read';
   /** Rule that would grant this request, e.g. "bash(npm test)", "edit", "mcp(github)". */
   rule: string;
   /** Broader rule to remember on allow-session/allow-always, e.g. "bash(npm *)". Defaults to `rule`. */

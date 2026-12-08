@@ -6,6 +6,7 @@ import { basename, extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ImageInput } from '../agent/agent.js';
 import { MEDIA_TYPES } from '../agent/media.js';
+import { killTree } from '../shellpath.js';
 
 /** Pages (slides) shown to the model per read call; `pages` selects a later range. */
 export const MAX_PAGES = 10;
@@ -203,16 +204,27 @@ g_exportedScripts = (export_text,)
 
 function runSoffice(soffice: string, args: string[], env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(soffice, args, { env, stdio: 'ignore' });
-    const timer = setTimeout(() => child.kill('SIGKILL'), RENDER_TIMEOUT_MS);
-    const abort = () => child.kill('SIGKILL');
+    const child = spawn(soffice, args, { env, stdio: 'ignore', detached: true });
+    // detached + killTree: soffice.exe (Windows) runs its work in a child soffice.bin, and on POSIX the group
+    // kill only works when the child is a group leader — a plain signal would orphan the helper.
+    let stopped = false; // distinguishes a timeout/interrupt from a soffice error (Windows reports the kill as code 1)
+    const stop = () => {
+      stopped = true;
+      killTree(child);
+    };
+    const timer = setTimeout(stop, RENDER_TIMEOUT_MS);
+    const abort = () => stop();
     signal?.addEventListener('abort', abort, { once: true });
-    child.on('error', (e) => (clearTimeout(timer), reject(e)));
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      reject(e);
+    });
     child.on('exit', (code, sig) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
       if (signal?.aborted) reject(new Error('Interrupted.'));
-      else if (sig === 'SIGKILL') reject(new Error(`LibreOffice took longer than ${RENDER_TIMEOUT_MS / 1000}s and was stopped.`));
+      else if (stopped) reject(new Error(`LibreOffice took longer than ${RENDER_TIMEOUT_MS / 1000}s and was stopped.`));
       else if (code !== 0) reject(new Error(`LibreOffice exited with code ${code}.`));
       else resolve();
     });

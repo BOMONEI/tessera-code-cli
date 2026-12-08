@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.8.3 — 2026-12-07
+
+### Fixed
+- **MCP server processes no longer pile up.** A stdio server whose tool listing timed out used to be dropped with
+  its child process still alive, and a server that ignores SIGTERM survived every close — one orphan per
+  reconnect, which is how a DB MCP server grew the memory until the machine ran out. The client now records the
+  child's pid at connect, waits a short grace window after closing, and SIGKILLs a server that stayed; the
+  timeout path closes the client too, and a pid that cannot be read says so instead of failing silently.
+
+- **`read` cannot pull a secret or a file outside the project without a yes.** Attachments already refused
+  `.env`, key files and outside paths; the read tool was the way around them — including
+  `~/.tessera-code/config.json` with the API keys. Reading such a file now asks for permission first (plan mode
+  refuses), closing the injected-content path to your keys. Reading past a file's end says so instead of
+  returning an empty string, and the readFiles bookkeeping stays bounded in very long sessions.
+
+- **A failed save can no longer lose a turn's conversation.** The session file is written before the undo
+  checkpoint metadata, and each save step fails independently with a visible warning instead of one failure
+  aborting the rest. A rewind that fails midway still records its safety checkpoint, so the half-restored state
+  has an `/undo` to go back to.
+
+- **Bounded resources elsewhere:** a LibreOffice render that runs past its timeout or is interrupted kills the
+  whole process tree (Windows' `soffice.bin` helper used to be orphaned), a shell command that will not die
+  after being killed resolves with a note instead of hanging the turn, an interrupted turn's tool lines release
+  their ids, the remote page's tool map is capped, and the tool-name 64-character cut disambiguates colliding
+  MCP tool names instead of silently overwriting one.
+
+- **Config mistakes are reported, not swallowed:** `contextLimit`, `maxSteps` and `notifyAfterSeconds` must be
+  numbers (a string like `"auto"` used to become `NaN` and quietly disable auto-compaction), and a config file
+  that is valid JSON but not an object fails with a clear message instead of running entirely on defaults.
+  Queued remote messages are redacted on the paired screen, `/doctor` says Node 22+ (matching the real
+  requirement), update comparisons sort pre-release versions below their release, CI also runs on macOS, the
+  README documents both built-in web-search servers, and package-lock's version follows package.json again.
+
+
 ## 0.8.2 — 2026-12-07
 
 ### Changed
@@ -12,6 +46,11 @@
   then fresh codes again). An expired sign-in says to run `/account login` again; the manual relay setup still
   works.
 
+- **`serve` (and `/serve`'s spawned serve) re-registers itself at startup when an account is saved** — it calls the
+  backend registration again (idempotent) and seeds its own pairing table with the fresh one-time code, so restarting
+  the machine/serve or a code expiring can no longer leave the chat app holding a dead code ("pairing code invalid or
+  expired"). Startup waits at most 10 s for the backend; on failure (offline, expired sign-in) it warns on one line and
+  keeps serving with the manual pairing URL path unchanged.
 
 ## 0.8.1 — 2026-12-07
 

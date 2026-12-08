@@ -328,6 +328,10 @@ with your AI Chat account (the saved one if you have run `/account login`, other
 registers this computer at the account's backend (`POST /api/agents/register`, idempotent per daemon key), stores the
 relay it returns as `"remote.relay"`, and starts serving through it — the QR code appears as usual. A sign-in that has
 expired asks you to run `/account login` again; the manual relay setup above still works if you prefer your own relay.
+Whenever `serve` starts with an account signed in it re-registers by itself (the same idempotent registration) and
+seeds the fresh pairing code it gets, so a backend that still holds the previous code can re-pair after a restart —
+no `/serve` needed. If the backend is unreachable or the sign-in has expired, one warning is printed and serving
+continues with the manual pairing link.
 
 Safeguards: the server answers only requests for its own host name, from its own page, with a paired device's
 token; the page cannot load anything from elsewhere (model output is shown with HTML escaped). Remote changes stay in
@@ -366,7 +370,7 @@ never overwritten; one without `"apiKey"` gets the entry added):
 | `showThinking` | `true` / `false` | show the thinking text live, then folded (`/think show\|hide`; `ctrl+o` always shows it) |
 | `fullscreen` | `true` (default) / `false` | full-screen TUI: click to expand one item, wheel to scroll, drag to copy. `false` prints the conversation into the terminal's scrollback instead (the terminal's own scrolling and selection; `ctrl+o` only) |
 | `permissionMode` | `default` (ask) / `acceptEdits` (alias `edit`) / `plan` (read-only) / `bypass` (ask only for destructive commands and protected paths) / `dangerous` (never ask) | startup mode; `shift+tab` and `/mode` change it here too, so the new mode applies to every project from then on |
-| `mcpServers` | name → `{ "command", "args", "env" }` or `{ "url", "headers" }` | the built-in `exa` web search server is always there; `"enabled": false` turns it off |
+| `mcpServers` | name → `{ "command", "args", "env" }` or `{ "url", "headers" }` | the built-in `exa` and `parallel-search` web search servers are always there; `"enabled": false` turns one off |
 
 `--model`, `--thinking`/`--no-thinking` and `--permission-mode` override these for one run (without saving).
 `default` asks before every edit, command and MCP call ("always allow" remembers an answer per project). `bypass`
@@ -401,10 +405,10 @@ All settings, in `~/.tessera-code/config.json` (global) and `.tessera/settings.j
 }
 ```
 
-Every install has the **exa** web search server (`https://mcp.exa.ai/mcp`, tools `web_search_exa` and
-`web_fetch_exa`, no key needed). It is written into `config.json` on first run (and added to an existing one that
-lacks it), and loaded even if the entry is deleted; set `"enabled": false` on it, globally or in a project's
-settings, to turn it off. Entries may use opencode's form (`"type": "remote" | "local"`, `"enabled"`).
+Every install has two web search servers built in: **exa** (`https://mcp.exa.ai/mcp`, tools `web_search_exa` and
+`web_fetch_exa`) and **parallel-search** (tools `web_search` and `web_fetch`), both remote, no key needed. They are
+written into `config.json` on first run (and added to an existing one that lacks them), and loaded even if the
+entries are deleted; set `"enabled": false` on one, globally or in a project's settings, to turn it off. Entries may use opencode's form (`"type": "remote" | "local"`, `"enabled"`).
 
 Servers connect in the background from startup, and each one's tools are usable as soon as it is connected. A
 prompt sent before they are all up waits at most 1.5 s; a server still connecting then (slow or unreachable ones can

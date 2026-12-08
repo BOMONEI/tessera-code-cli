@@ -33,7 +33,7 @@ export interface Config {
   /** Upper bound on agent steps (LLM calls) per user turn. */
   maxSteps: number;
   /** Context cap in tokens; history is compacted automatically (before or during a turn) to stay under it.
-   *  Also capped at 80% of the model's own window. */
+   *  Also capped at 95% of the model's own window. */
   contextLimit: number;
   /** Delete sessions untouched for this many days; 0 (the default) keeps them forever. */
   sessionRetentionDays: number;
@@ -183,6 +183,12 @@ export async function trustProject(cwd: string, hash: string): Promise<void> {
  * Privileged project keys are dropped unless `trusted` (see projectTrust).
  */
 export async function loadConfig(cwd: string, opts: { trusted: boolean }): Promise<Config> {
+  // A valid-JSON file that is not an object (a string, a list, a number) would spread to nothing: every setting
+  // silently back to defaults. That is a broken file — say so instead of running without it.
+  for (const [where, value] of [[GLOBAL_CONFIG, await readJson(GLOBAL_CONFIG)], [projectConfigPath(cwd), await readJson(projectConfigPath(cwd))]]) {
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) continue;
+    throw new Error(`Invalid ${where}: expected a JSON object with settings (got ${JSON.stringify(value).slice(0, 60)}).`);
+  }
   const global = await readJson(GLOBAL_CONFIG);
   const project = await readJson(projectConfigPath(cwd));
   if (!opts.trusted) for (const k of PRIVILEGED_KEYS) delete project[k];
@@ -215,6 +221,16 @@ export async function loadConfig(cwd: string, opts: { trusted: boolean }): Promi
   if (typeof merged.showThinking !== 'boolean') throw new Error(`Invalid "showThinking" in config: use true or false (got ${JSON.stringify(merged.showThinking)}).`);
   if (typeof merged.sessionRetentionDays !== 'number' || !Number.isFinite(merged.sessionRetentionDays) || merged.sessionRetentionDays < 0) {
     throw new Error(`Invalid "sessionRetentionDays" in config: use a number of days (0 = keep sessions forever, got ${JSON.stringify(merged.sessionRetentionDays)}).`);
+  }
+  // Numbers the runtime silently turns into NaN comparisons when given a string: auto-compaction would then
+  // never fire and steps would be unbounded, with no error to explain it.
+  for (const k of ['contextLimit', 'maxSteps'] as const) {
+    if (typeof merged[k] !== 'number' || !Number.isFinite(merged[k]) || merged[k] <= 0) {
+      throw new Error(`Invalid "${k}" in config: use a positive number (got ${JSON.stringify(merged[k])}).`);
+    }
+  }
+  if (typeof merged.notifyAfterSeconds !== 'number' || !Number.isFinite(merged.notifyAfterSeconds) || merged.notifyAfterSeconds < 0) {
+    throw new Error(`Invalid "notifyAfterSeconds" in config: use a number of seconds (0 = off, got ${JSON.stringify(merged.notifyAfterSeconds)}).`);
   }
   if (typeof merged.thinkingAuto !== 'boolean') throw new Error(`Invalid "thinkingAuto" in config: use true or false (got ${JSON.stringify(merged.thinkingAuto)}).`);
   if (typeof merged.thinking !== 'boolean') throw new Error(`Invalid "thinking" in config: use true or false (got ${JSON.stringify(merged.thinking)}).`);

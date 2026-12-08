@@ -786,6 +786,7 @@ export function TuiApp({
         setItems((prev) =>
           prev.map((it) => (it.kind === 'tool' && it.running ? { ...it, running: false, output: '(interrupted)', isError: true, rev: (it.rev ?? 0) + 1 } : it)),
         );
+        runningToolItems.current.clear(); // an interrupted turn never gets its tool-results; drop the held ids
         // Messages the turn ended without reading (it was already writing its answer) run next.
         const unread = core.agent.takeInterjections();
         setInterjecting([]);

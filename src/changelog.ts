@@ -13,14 +13,18 @@ export interface ChangelogSection {
   markdown: string;
 }
 
-/** Numeric x.y.z comparison (a pre-release suffix is ignored); negative when a < b. */
+/** Numeric x.y.z comparison; negative when a < b. A pre-release suffix sorts below its release (1.2.3-beta < 1.2.3). */
 export function compareVersions(a: string, b: string): number {
-  const parts = (v: string) => v.replace(/^v/, '').split(/[-+]/)[0]!.split('.').map((n) => Number.parseInt(n, 10) || 0);
-  const [x, y] = [parts(a), parts(b)];
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
+  const split = (v: string) => {
+    const [base, pre] = v.replace(/^v/, '').split(/[-+]/);
+    return { base: base!.split('.').map((n) => Number.parseInt(n, 10) || 0), pre };
+  };
+  const [x, y] = [split(a), split(b)];
+  for (let i = 0; i < Math.max(x.base.length, y.base.length); i++) {
+    const d = (x.base[i] ?? 0) - (y.base[i] ?? 0);
     if (d) return d;
   }
+  if (x.pre !== y.pre) return x.pre && y.pre ? x.pre.localeCompare(y.pre) : x.pre ? -1 : 1;
   return 0;
 }
 

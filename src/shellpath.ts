@@ -34,7 +34,9 @@ export function killTree(child: { pid?: number; kill: (signal?: NodeJS.Signals |
   if (process.platform === 'win32') {
     if (child.pid) {
       try {
-        execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], () => {});
+        execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], () => {
+          try { child.kill('SIGKILL'); } catch { /* already gone */ } // taskkill itself failing must not leave the tree alive
+        });
       } catch {
         child.kill();
       }

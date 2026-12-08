@@ -36,7 +36,7 @@ function has(cmd: string): boolean {
 export async function runDoctor(app: App): Promise<Check[]> {
   const checks: Check[] = [];
   const major = Number(process.versions.node.split('.')[0]);
-  checks.push({ ok: major >= 20, name: 'Node.js', detail: `v${process.versions.node}${major >= 20 ? '' : ' (20+ required)'}` });
+  checks.push({ ok: major >= 22, name: 'Node.js', detail: `v${process.versions.node}${major >= 22 ? '' : ' (22+ required)'}` });
 
   const started = Date.now();
   if (!app.agent.apiKey) checks.push({ ok: false, name: 'OpenCode Go API', detail: 'no API key registered — run /auth <key>' });

@@ -64,7 +64,8 @@ export class SessionController {
       thinkingAuto: agent.model.reasoning && agent.thinking ? agent.thinkingAuto : undefined,
       mode: this.app.permissions.mode,
       busy: this.busy,
-      queued: [...this.interjecting.map((t) => `↳ ${t}`), ...this.queue],
+      // redacted like dispatch does: a queued "/auth <key>" must not show the key on the paired screen
+      queued: [...this.interjecting.map((t) => `↳ ${redactSecret(t)}`), ...this.queue.map((t) => redactSecret(t))],
     };
   }
 

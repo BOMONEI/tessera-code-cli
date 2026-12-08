@@ -1,3 +1,4 @@
+import { stderr, kill } from 'node:process';
 import type { MCPClient } from '@ai-sdk/mcp';
 import type { ToolSet } from 'ai';
 import type { McpServerConfig } from './config.js';
@@ -18,9 +19,46 @@ export interface McpConnection {
 }
 
 const CONNECT_TIMEOUT_MS = 15_000;
+/** How long a child server may take to exit after SIGTERM before SIGKILL finishes it. */
+const EXIT_GRACE_MS = 500;
 
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   return Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms))]);
+}
+
+/**
+ * Closes a client and makes sure its child process is really gone. A plain `client.close()` sends SIGTERM via the
+ * spawn signal; a server that ignores it (a DB connection pool that does not stop) would stay alive and pile up one
+ * orphan per reconnect. After the grace window SIGKILL finishes it. `pid` is undefined for a client whose child
+ * never spawned or was already reaped.
+ */
+export async function closeClient(client: MCPClient, pid: number | undefined): Promise<void> {
+  try {
+    await client.close();
+  } catch {
+    // The child may already be dead; the escalation below is what guarantees it.
+  }
+  if (pid === undefined) return;
+  await new Promise((r) => setTimeout(r, EXIT_GRACE_MS)); // let a server that flushes state on SIGTERM finish
+  let alive = true;
+  try {
+    kill(pid, 0);
+  } catch {
+    alive = false;
+  }
+  if (!alive) return;
+  try {
+    kill(pid, 'SIGKILL');
+  } catch {
+    // Gone between the check and the kill — nothing left to do.
+  }
+  await new Promise((r) => setTimeout(r, 50)); // let the parent's exit event fire so no handle is left behind
+}
+
+/** The SDK transport keeps its child on a field it does not type; this reads the pid off it. */
+function childPidOf(transport: unknown): number | undefined {
+  const child = (transport as { process?: { pid?: number } } | undefined)?.process;
+  return typeof child?.pid === 'number' ? child.pid : undefined;
 }
 
 /**
@@ -53,7 +91,7 @@ export async function connectMcp(
   if (!Object.keys(servers).length) return { tools: {}, serverOf: {}, status: [], close: async () => {} };
   // The MCP SDK loads only when servers are configured.
   const [{ createMCPClient }, { Experimental_StdioMCPTransport: StdioMCPTransport }] = await Promise.all([import('@ai-sdk/mcp'), import('@ai-sdk/mcp/mcp-stdio')]);
-  const clients: MCPClient[] = [];
+  const children: Array<{ client: MCPClient; pid: number | undefined }> = [];
   const tools: ToolSet = {};
   const serverOf: Record<string, string> = {};
   const settled = new Map<string, McpServerStatus>();
@@ -74,14 +112,27 @@ export async function connectMcp(
                 return new StdioMCPTransport({ command: local.command, args: local.args, env: { ...(process.env as Record<string, string>), ...local.env }, cwd, stderr: 'ignore' });
               })();
         const client = await withTimeout(createMCPClient({ transport }), CONNECT_TIMEOUT_MS, `MCP server "${name}"`);
-        clients.push(client);
-        const serverTools = await withTimeout(client.tools(), CONNECT_TIMEOUT_MS, `Listing tools of "${name}"`);
-        for (const [toolName, t] of Object.entries(serverTools)) {
-          const qualified = mcpToolName(name, toolName);
-          tools[qualified] = t;
-          serverOf[qualified] = name;
+        const pid = 'process' in transport ? childPidOf(transport) : undefined;
+        if ('process' in transport && pid === undefined) {
+          // Fail visibly rather than silently: without the pid, a server that ignores SIGTERM survives close.
+          stderr.write(`MCP server "${name}": could not read the child process id — its process may outlive this connection.\n`);
         }
-        return report({ name, ok: true, tools: Object.keys(serverTools) });
+        // A client whose tools listing fails would otherwise be dropped with its child still alive: close it here.
+        try {
+          const serverTools = await withTimeout(client.tools(), CONNECT_TIMEOUT_MS, `Listing tools of "${name}"`);
+          children.push({ client, pid });
+          for (const [toolName, t] of Object.entries(serverTools)) {
+            let qualified = mcpToolName(name, toolName);
+            // The 64-character cut can collide two long names of one server: disambiguate instead of overwriting.
+            for (let i = 2; qualified in tools; i++) qualified = `${mcpToolName(name, toolName)}_${i}`;
+            tools[qualified] = t;
+            serverOf[qualified] = name;
+          }
+          return report({ name, ok: true, tools: Object.keys(serverTools) });
+        } catch (e) {
+          await closeClient(client, pid);
+          throw e;
+        }
       } catch (e) {
         return report({ name, ok: false, tools: [], error: (e as Error).message });
       }
@@ -92,7 +143,9 @@ export async function connectMcp(
     serverOf,
     status,
     async close() {
-      await Promise.allSettled(clients.map((c) => c.close()));
+      // Every client carries the pid of its child server, so closing escalates to SIGKILL for one that
+      // ignores SIGTERM — the orphan-pileup that made a DB MCP server leak processes per reconnect.
+      await Promise.allSettled(children.map(({ client, pid }) => closeClient(client, pid)));
     },
   };
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { appendFile, readFile } from 'node:fs/promises';
+import { stderr } from 'node:process';
 import { join } from 'node:path';
 import type { ToolSet } from 'ai';
 import { HOME_DIR, THINKING_LEVELS, addProjectAllowRule, loadConfig, projectTrust, resolveApiKey, saveGlobalSetting, trustProject, type Config, type ThinkingLevel } from './config.js';
@@ -598,15 +599,28 @@ export async function createApp(opts: AppOptions): Promise<App> {
           yield out;
         }
       } finally {
+        // Each step in its own guard, and the messages saved first: a failure in the checkpoint metadata
+        // must never leave the turn's conversation unwritten.
+        const failures: string[] = [];
+        try {
+          await store.sync(agent);
+        } catch (e) {
+          failures.push(`saving the conversation failed: ${(e as Error).message}`);
+        }
         try {
           await checkpoints.end();
-          await store.sync(agent);
+        } catch (e) {
+          failures.push(`saving the undo checkpoints failed: ${(e as Error).message}`);
+        }
+        try {
           if (summary) await store.addSummary(agent.messages.length, `${formatTiming(summary)}${summary.stopNote ? ` · ${summary.stopNote}` : ''} · ${formatUsage(summary.usage)} · ${formatClock()}`);
           await saveState();
-        } finally {
-          running = false;
-          maybeAutoTurn(); // a report that arrived mid-turn wakes the agent now
+        } catch (e) {
+          failures.push(`saving the session state failed: ${(e as Error).message}`);
         }
+        if (failures.length) stderr.write(`⚠ ${failures.join(' · ')}\n`);
+        running = false;
+        maybeAutoTurn(); // a report that arrived mid-turn wakes the agent now
       }
       if (firstTurn && !signal?.aborted) {
         const target = store;

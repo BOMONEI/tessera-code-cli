@@ -28,6 +28,10 @@ describe('changelog parsing', () => {
   it('compares versions numerically', () => {
     expect(compareVersions('0.10.0', '0.9.9')).toBeGreaterThan(0);
     expect(compareVersions('v0.2.1', '0.2.1')).toBe(0);
+    // A pre-release sorts below its own release.
+    expect(compareVersions('0.10.0-beta', '0.10.0')).toBeLessThan(0);
+    expect(compareVersions('0.10.0-beta', '0.9.9')).toBeGreaterThan(0);
+    expect(compareVersions('0.10.0-beta.1', '0.10.0-beta.2')).toBeLessThan(0);
     expect(compareVersions('0.2.0', '0.2.1')).toBeLessThan(0);
   });
 

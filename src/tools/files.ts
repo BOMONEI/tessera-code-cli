@@ -8,6 +8,7 @@ import { createTwoFilesPatch } from 'diff';
 import { type ToolContext, resolvePath, displayPath } from './context.js';
 import { MAX_PAGES, TEXT_FIRST, fileKind, loadImage, parsePages, renderPages, extractText } from './render.js';
 import { MEDIA_TYPES } from '../agent/media.js';
+import { isSecretName } from '../agent/attachments.js';
 
 const MAX_LINES = 2000;
 const MAX_LINE_LENGTH = 2000;
@@ -22,6 +23,19 @@ async function assertFresh(ctx: ToolContext, abs: string): Promise<void> {
   const seen = ctx.readFiles.get(abs);
   if (seen === undefined) throw new Error(`You must read ${displayPath(ctx, abs)} with the read tool before modifying it.`);
   if ((await mtime(abs)) !== seen) throw new Error(`${displayPath(ctx, abs)} changed since you last read it. Read it again before modifying it.`);
+}
+
+/** Marks a file as read at `mtimeMs`, keeping the map bounded: a session that reads thousands of files would
+ *  otherwise grow it forever (small entries, but never released). The oldest reads are forgotten first — a file
+ *  edited after being forgotten simply asks to be read again, which the normal flow does anyway. */
+function remember(ctx: ToolContext, abs: string, mtimeMs: number): void {
+  ctx.readFiles.set(abs, mtimeMs);
+  if (ctx.readFiles.size <= 512) return;
+  let drop = ctx.readFiles.size - 384;
+  for (const k of ctx.readFiles.keys()) {
+    if (drop-- <= 0) break;
+    ctx.readFiles.delete(k);
+  }
 }
 
 /**
@@ -175,11 +189,24 @@ export function fileTools(ctx: ToolContext) {
           const what = MEDIA_TYPES[extname(abs).toLowerCase()]?.startsWith('audio/') ? 'audio' : 'video';
           throw new Error(`${path} is an ${what} file; read cannot play it. Attach it to the prompt instead: drag the file into the terminal or mention it with @.`);
         }
+        // Secrets and paths outside the project are shown to the model, so they need an explicit yes, like an
+        // attachment does: otherwise injected content could read a key or token and send it to the provider.
+        if (isSecretName(abs) || isSensitivePath(ctx.cwd, abs)) {
+          const denied = await ctx.permissions.check({
+            tool: 'read',
+            rule: 'read',
+            title: `Read ${displayPath(ctx, abs)}`,
+            sensitive: true,
+            signal: abortSignal,
+          });
+          if (denied) return denied;
+        }
         if (kind !== 'text') return readVisual(ctx, abs, kind, pages, abortSignal);
         const content = await readFile(abs, 'utf8');
-        ctx.readFiles.set(abs, s.mtimeMs);
+        remember(ctx, abs, s.mtimeMs);
         if (content.length === 0) return '(file is empty)';
         const lines = content.split('\n');
+        if (offset > lines.length) return `(nothing to show: the file has ${lines.length} line${lines.length === 1 ? '' : 's'}; offset ${offset} is past the end)`;
         const slice = lines.slice(offset - 1, offset - 1 + limit);
         const body = slice
           .map((l, i) => `${String(offset + i).padStart(6)}\t${l.length > MAX_LINE_LENGTH ? l.slice(0, MAX_LINE_LENGTH) + '…' : l}`)
@@ -220,7 +247,7 @@ export function fileTools(ctx: ToolContext) {
           await ctx.beforeWrite?.(abs);
           await mkdir(dirname(abs), { recursive: true });
           await writeFile(abs, content);
-          ctx.readFiles.set(abs, await mtime(abs));
+          remember(ctx, abs, await mtime(abs));
           ctx.onDiff?.(rel, diff);
           return `${exists ? 'Overwrote' : 'Created'} ${rel} (${content.split('\n').length} lines)`;
         });
@@ -261,7 +288,7 @@ export function fileTools(ctx: ToolContext) {
           await assertFresh(ctx, abs); // changed while the permission dialog was open?
           await ctx.beforeWrite?.(abs);
           await writeFile(abs, after);
-          ctx.readFiles.set(abs, await mtime(abs));
+          remember(ctx, abs, await mtime(abs));
           ctx.onDiff?.(rel, diff);
           return `Edited ${rel} (${hits.length} replacement${hits.length > 1 ? 's' : ''})`;
         });

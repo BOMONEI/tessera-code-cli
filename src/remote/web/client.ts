@@ -163,6 +163,8 @@ function apply(seq: number, ev: RemoteEvent): void {
       const block = el('details', 'tool') as HTMLDetailsElement;
       block.append(el('summary', '', `● ${ev.label}`));
       tools.set(ev.id, block);
+      // The map doubles as the duplicate-result guard, so entries stay; just keep it bounded.
+      if (tools.size > 256) for (const k of tools.keys()) { tools.delete(k); if (tools.size <= 256) break; }
       return add(seq, block);
     }
     case 'tool-result': {

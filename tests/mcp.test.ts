@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest';
+import { execSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connectMcp, localCommand } from '../src/mcp.js';
+
+/** Whether any process matching `pattern` is still alive (pgrep -f; false when none is found). */
+function alive(pattern: string): boolean {
+  try {
+    execSync(`pgrep -f "${pattern}"`, { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // A minimal stdio MCP server with one tool; DELAY_MS holds back its answer to "initialize" (a slow server).
 const SERVER = `
@@ -52,6 +63,44 @@ describe('connectMcp', () => {
   }, 20_000);
 });
 
+describe('MCP child processes are reaped (no orphan pileup)', () => {
+  it('SIGKILLs a server that ignores SIGTERM when the connection is closed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tessera-mcp-stubborn-'));
+    const script = join(dir, 'stubborn.cjs');
+    writeFileSync(script, `${SERVER}\nprocess.on('SIGTERM', () => { /* ignored, like a busy DB pool */ });`);
+    const conn = await connectMcp({ db: { command: process.execPath, args: [script] } }, dir);
+    try {
+      expect(conn.status).toEqual([{ name: 'db', ok: true, tools: ['ping'] }]);
+    } finally {
+      await conn.close();
+    }
+    // A moment for the kill to land, then the child must be gone (a plain close left it alive forever).
+    await new Promise((r) => setTimeout(r, 300));
+    expect(alive('tessera-mcp-stubborn-.*stubborn\\.cjs')).toBe(false);
+  }, 20_000);
+
+  it('closes the child even when listing tools times out (the path that used to drop the client)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tessera-mcp-hang-'));
+    const script = join(dir, 'hang.cjs');
+    // Answers initialize but never tools/list, like a slow DB server: the listing hangs until tessera's timeout.
+    writeFileSync(
+      script,
+      `const readline = require('node:readline');\n` +
+        `const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');\n` +
+        `readline.createInterface({ input: process.stdin }).on('line', (line) => {\n` +
+        `  const msg = JSON.parse(line);\n` +
+        `  if (msg.method === 'initialize') send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 't', version: '1' } } });\n` +
+        `  // tools/list is never answered.\n` +
+        `});\n`,
+    );
+    const conn = await connectMcp({ db: { command: process.execPath, args: [script] } }, dir);
+    expect(conn.status).toEqual([{ name: 'db', ok: false, tools: [], error: expect.stringMatching(/timed out/) }]);
+    await conn.close();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(alive('tessera-mcp-hang-.*hang\\.cjs')).toBe(false);
+  }, 25_000);
+});
+
 describe('local server config', () => {
   it('accepts opencode\'s form: command as an array, environment instead of env', () => {
     expect(localCommand({ command: ['npx', '-y', 'some-mcp'], environment: { A: '1' } })).toEqual({ command: 'npx', args: ['-y', 'some-mcp'], env: { A: '1' } });
@@ -66,6 +115,33 @@ describe('local server config', () => {
     const conn = await connectMcp({ oc: { type: 'local', command: [process.execPath, script], environment: { DELAY_MS: '0' }, enabled: true } as never }, dir);
     try {
       expect(conn.status).toEqual([{ name: 'oc', ok: true, tools: ['ping'] }]);
+    } finally {
+      await conn.close();
+    }
+  }, 20_000);
+});
+
+describe('tool name truncation', () => {
+  it('disambiguates two long tool names that the 64-character cut would collide', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tessera-mcp-names-'));
+    const script = join(dir, 'names.cjs');
+    const long = 't'.repeat(64);
+    writeFileSync(
+      script,
+      `const readline = require('node:readline');\n` +
+        `const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');\n` +
+        `readline.createInterface({ input: process.stdin }).on('line', (line) => {\n` +
+        `  const msg = JSON.parse(line);\n` +
+        `  if (msg.method === 'tools/list') send({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: '${long}A', description: 'x', inputSchema: { type: 'object', properties: {} } }, { name: '${long}B', description: 'y', inputSchema: { type: 'object', properties: {} } }] } });\n` +
+        `  else send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: (msg.params || {}).protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 't', version: '1' } } });\n` +
+        `});\n`,
+    );
+    const conn = await connectMcp({ db: { command: process.execPath, args: [script] } }, dir);
+    try {
+      // Both tools survive; the second gets a suffix instead of silently overwriting the first.
+      // mcpToolName cuts the whole qualified name to 64 characters: prefix + 55 t's.
+      const cut = `mcp__db__${long}`.slice(0, 64);
+      expect(Object.keys(conn.tools).sort()).toEqual([cut, `${cut}_2`]);
     } finally {
       await conn.close();
     }
