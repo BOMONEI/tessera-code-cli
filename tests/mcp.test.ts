@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { execSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { connectMcp, localCommand } from '../src/mcp.js';
+import { connectMcp, ensurePlaywrightBrowser, localCommand } from '../src/mcp.js';
 
 /** Whether any process matching `pattern` is still alive (pgrep -f; false when none is found). */
 function alive(pattern: string): boolean {
@@ -146,4 +146,40 @@ describe('tool name truncation', () => {
       await conn.close();
     }
   }, 20_000);
+});
+
+describe('playwright browser ensure', () => {
+  const PLAYWRIGHT: Record<string, never> = { playwright: { type: 'local', command: 'npx', args: ['-y', '@playwright/mcp@0.0.86'], enabled: true } } as never;
+  const spawns: string[][] = [];
+  const spawnFake = ((cmd: string, args: string[]) => {
+    spawns.push([cmd, ...args]);
+    return { unref() {}, on() {} } as never;
+  }) as never;
+  let cacheDir = '';
+  const withCache = (fn: () => Promise<void> | void) => async () => {
+    cacheDir = mkdtempSync(join(tmpdir(), 'tessera-pw-'));
+    process.env.PLAYWRIGHT_BROWSERS_PATH = cacheDir;
+    try {
+      await fn();
+    } finally {
+      delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  };
+  it('downloads Chromium once when no browser is installed, and never again when it is', withCache(async () => {
+    spawns.length = 0;
+    expect(ensurePlaywrightBrowser(PLAYWRIGHT, { spawnImpl: spawnFake })).toBe(true);
+    expect(spawns[0]).toEqual(['npx', '-y', '-p', '@playwright/mcp@0.0.86', 'playwright-core', 'install', 'chromium']);
+    // The install runs through the same package the server uses, so the browser build matches its playwright-core.
+    mkdirSync(join(cacheDir, 'chromium-1200', 'chrome-mac'), { recursive: true });
+    spawns.length = 0;
+    expect(ensurePlaywrightBrowser(PLAYWRIGHT, { spawnImpl: spawnFake })).toBe(false);
+    expect(spawns).toEqual([]);
+  }));
+
+  it('does nothing without a playwright server in the config', withCache(async () => {
+    spawns.length = 0;
+    expect(ensurePlaywrightBrowser({ exa: { type: 'remote', url: 'https://mcp.exa.ai/mcp' } } as never, { spawnImpl: spawnFake })).toBe(false);
+    expect(spawns).toEqual([]);
+  }));
 });

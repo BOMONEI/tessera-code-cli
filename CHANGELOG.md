@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.4 — 2026-12-07
+
+### Added
+- **Playwright MCP ships with tessera** — the third built-in server next to exa and parallel-search
+  (`npx @playwright/mcp@0.0.86`, tools `browser_*`: navigate, click, fill forms, screenshots), pinned so session
+  starts never re-resolve the package. It appears in `config.json` on first run like the others, and
+  `"enabled": false` turns it off. Its Chromium is checked at every start and downloaded **once in the
+  background** when missing — through the very same package the server uses, so the browser build matches — and
+  never repeated while it is installed.
+
+### Changed
+- **After a change, the agent offers a live browser check.** The working rules' VERIFY step now says to ask the
+  user whether to test a finished web UI or a running server through the playwright MCP tools (instead of
+  driving a browser unasked).
+
+
 ## 0.8.3 — 2026-12-07
 
 ### Fixed

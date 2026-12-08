@@ -27,7 +27,7 @@ import { accountRefreshDue, refreshAccount } from './account.js';
 import { attachMentionedFiles } from './agent/attachments.js';
 import { mediaKind, mediaKindPlural, modelSees } from './agent/media.js';
 import { HookRunner } from './hooks.js';
-import { connectMcp, type McpConnection, type McpServerStatus } from './mcp.js';
+import { connectMcp, ensurePlaywrightBrowser, type McpConnection, type McpServerStatus } from './mcp.js';
 import type { ToolContext } from './tools/context.js';
 import { fileTools } from './tools/files.js';
 import { memoTools } from './tools/memo.js';
@@ -220,6 +220,8 @@ export async function createApp(opts: AppOptions): Promise<App> {
   const connecting = (servers: Record<string, unknown>): McpServerStatus[] => Object.keys(servers).map((name) => ({ name, ok: false, tools: [], error: 'connecting…' }));
   const startMcp = (servers: Config['mcpServers']) => {
     const generation = ++mcpGeneration;
+    // The playwright MCP needs its Chromium; download it once in the background when missing (never repeated).
+    void ensurePlaywrightBrowser(servers, { log: (line) => stderr.write(`${line}\n`) });
     return connectMcp(servers, opts.cwd, (partial) => {
       if (generation !== mcpGeneration) return;
       mcpLatest = partial;

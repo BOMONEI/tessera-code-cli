@@ -1,3 +1,7 @@
+import { spawn } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { stderr, kill } from 'node:process';
 import type { MCPClient } from '@ai-sdk/mcp';
 import type { ToolSet } from 'ai';
@@ -148,4 +152,66 @@ export async function connectMcp(
       await Promise.allSettled(children.map(({ client, pid }) => closeClient(client, pid)));
     },
   };
+}
+
+/** Where playwright puts the browsers it downloads (PLAYWRIGHT_BROWSERS_PATH wins, as playwright itself does). */
+export function playwrightBrowserCacheDir(): string {
+  if (process.env.PLAYWRIGHT_BROWSERS_PATH) return process.env.PLAYWRIGHT_BROWSERS_PATH;
+  if (process.platform === 'win32') return join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'ms-playwright');
+  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Caches', 'ms-playwright');
+  return join(homedir(), '.cache', 'ms-playwright');
+}
+
+/** True when at least one chromium build is already downloaded (any `chromium-*` directory with a file in it). */
+export function chromiumInstalled(cacheDir: string): boolean {
+  try {
+    for (const dir of readdirSync(cacheDir)) {
+      if (dir.startsWith('chromium') && existsSync(join(cacheDir, dir)) && readdirSync(join(cacheDir, dir)).length > 0) return true;
+    }
+  } catch {
+    // No cache directory at all: nothing installed.
+  }
+  return false;
+}
+
+/** The '@playwright/mcp' server's pinned version, or "latest" when the config does not pin one. */
+function playwrightMcpVersion(servers: Record<string, McpServerConfig>): string | undefined {
+  for (const cfg of Object.values(servers)) {
+    if ('url' in cfg) continue;
+    const args = (cfg.args ?? []).map(String);
+    if ([cfg.command, ...args].some((p) => String(p).includes('@playwright/mcp'))) {
+      const pinned = args.find((a) => a.startsWith('@playwright/mcp@'));
+      return pinned ? pinned.slice('@playwright/mcp@'.length) : 'latest';
+    }
+  }
+  return undefined;
+}
+
+export interface EnsureOptions {
+  /** Runs the install instead of the real npx (tests). */
+  spawnImpl?: typeof spawn;
+  /** Set for tests; when false the install is spawned detached like in production. */
+  log?: (line: string) => void;
+}
+
+/**
+ * Makes sure the playwright MCP server has its Chromium, downloading it once in the background when it does not —
+ * the browser is hundreds of MB and @playwright/mcp does not install it itself. It installs through the very same
+ * npx package the server uses (`-p @playwright/mcp@<pinned> playwright-core install chromium`), so the browser
+ * build matches what the server's playwright-core expects; an existing download is never repeated.
+ */
+export function ensurePlaywrightBrowser(servers: Record<string, McpServerConfig>, opts: EnsureOptions = {}): boolean {
+  const version = playwrightMcpVersion(servers);
+  if (!version) return false;
+  const cache = playwrightBrowserCacheDir();
+  if (chromiumInstalled(cache)) return false;
+  const child = (opts.spawnImpl ?? spawn)('npx', ['-y', '-p', `@playwright/mcp@${version}`, 'playwright-core', 'install', 'chromium'], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  child.unref();
+  child.on('error', () => {}); // no browser then; the server's tool calls say how to install it by hand
+  opts.log?.(`Playwright MCP: Chromium is not installed yet — downloading in the background (first start only).`);
+  return true;
 }
