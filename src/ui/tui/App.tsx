@@ -564,7 +564,8 @@ export function TuiApp({
             } else if (next[i]!.kind === 'task') {
               const it = next[i] as Extract<HistoryItem, { kind: 'task' }>;
               next = [...next];
-              next[i] = { ...it, state: p.state, activity: p.activity, rev: it.rev + 1, ...(p.state === 'done' && it.state !== 'done' ? { endedAt: Date.now() } : {}) };
+              // The description rides every event (the bottom panel overwrites it too), so a stale title can never linger here.
+              next[i] = { ...it, description: p.description, state: p.state, activity: p.activity, rev: it.rev + 1, ...(p.state === 'done' && it.state !== 'done' ? { endedAt: Date.now() } : {}) };
             }
           }
           return next;

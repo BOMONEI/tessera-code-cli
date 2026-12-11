@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.5 — 2026-12-08
+
+### Fixed
+- **Subagent titles now match between the two places they are shown** — the live line in the conversation and the
+  bottom panel sometimes disagreed. The conversation line kept the title captured at its creation and never
+  refreshed it, while the panel overwrote it on every progress event; both now take the description from each
+  event, and both cut long titles the same way (32-character middle ellipsis), so one subagent always renders
+  identically in both places.
+
 ## 0.8.4 — 2026-12-07
 
 ### Added

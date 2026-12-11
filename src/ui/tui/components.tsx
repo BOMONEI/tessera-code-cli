@@ -165,7 +165,6 @@ export function HistoryView({
     case 'task': {
       const seconds = Math.max(1, Math.round(((item.endedAt ?? Date.now()) - item.since) / 1000));
       const elapsed = item.state === 'running' ? ` ${seconds}s` : ` in ${seconds}s`;
-      const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
       return (
         <Box marginTop={1}>
           <Text wrap="truncate">
@@ -173,7 +172,8 @@ export function HistoryView({
             <Text color={item.state === 'queued' ? undefined : 'cyan'} dimColor={item.state === 'queued'}>
               {item.type}
             </Text>
-            <Text> {cut(item.description, 44)}</Text>
+            {/* Same cut as the bottom subagent panel (App.tsx), so both renderings of one subagent match. */}
+            <Text> {middleEllipsis(item.description, 32)}</Text>
             <Text dimColor>
               {'  › '}
               {item.activity}
