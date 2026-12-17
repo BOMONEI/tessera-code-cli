@@ -94,14 +94,17 @@ describe('background bash', () => {
   it('defaults bash_output to the newest job and reads from an offset', async () => {
     const { run, cleanup } = setup();
     try {
-      await run('bash', { command: `echo one; sleep 5`, run_in_background: true });
-      await run('bash', { command: `echo two; sleep 5`, run_in_background: true });
+      const one = await run('bash', { command: `echo one; sleep 5`, run_in_background: true });
+      const two = await run('bash', { command: `echo two; sleep 5`, run_in_background: true });
       const newest = await run('bash_output', {});
       expect(newest).toContain('two');
       expect(newest).not.toMatch(/echo one/);
       // An offset past the end says so instead of returning an empty string.
       const past = await run('bash_output', { id: 'bash_2', offset: 500 });
       expect(past).toMatch(/past the end/);
+      // Kill both before the cleanup: on Windows a temp dir that is a running process's cwd cannot be removed.
+      await run('bash_kill', { id: /id (bash_\d+)/.exec(one)![1]! });
+      await run('bash_kill', { id: /id (bash_\d+)/.exec(two)![1]! });
     } finally {
       cleanup();
     }
