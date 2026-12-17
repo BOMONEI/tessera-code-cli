@@ -290,7 +290,12 @@ export async function createApp(opts: AppOptions): Promise<App> {
   );
   const ctx: ToolContext = { cwd: opts.cwd, permissions, readFiles: new Map(), onDiff: opts.onDiff, beforeWrite: (abs) => checkpoints.beforeWrite(abs) };
   // Skills are looked up when used, so ones installed or edited meanwhile are picked up; the project's own only when trusted.
-  const listSkills = (): Promise<Skill[]> => discoverSkills({ home: HOME_DIR, cwd: opts.cwd, projectTrusted: trusted }).catch(() => []);
+  // Skills the user turned off in config ("skills": { name: false }) are invisible everywhere: the prompt, the
+  // skill tool and /skills.
+  const listSkills = (): Promise<Skill[]> =>
+    discoverSkills({ home: HOME_DIR, cwd: opts.cwd, projectTrusted: trusted })
+      .catch(() => [])
+      .then((list) => list.filter((s) => config.skills?.[s.name] !== false));
   ctx.skills = listSkills;
   ctx.addMemo = (text) => store.addMemo(text);
   const hooks = new HookRunner(config.hooks, opts.cwd, sessionId);

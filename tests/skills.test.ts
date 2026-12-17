@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const { createSkill, discoverSkills, installSkills, parseSkillFile, projectSkills, skillPrompt, skillsSection } = await import('../src/skills.js');
-const { projectTrust } = await import('../src/config.js');
+const { HOME_DIR, projectTrust } = await import('../src/config.js');
 const { loadCommands } = await import('../src/commands.js');
 const { skillTools } = await import('../src/tools/skill.js');
 
@@ -131,5 +131,56 @@ describe('project trust', () => {
     expect((await projectSkills(cwd)).skills.map((s) => s.name)).toEqual(['deploy']);
     writeFileSync(join(cwd, '.claude', 'skills', 'deploy', 'SKILL.md'), '---\nname: deploy\ndescription: changed\n---\n');
     expect((await projectTrust(cwd)).hash).not.toBe(t.hash);
+  });
+});
+
+describe('/skill on|off (per-skill switches)', () => {
+  it('hides a turned-off skill from discovery-based listings and brings it back on', async () => {
+    const cwd = tmp('proj');
+    skill(join(HOME_DIR, 'skills'), 'alpha', 'name: alpha\ndescription: a');
+    skill(join(HOME_DIR, 'skills'), 'beta', 'name: beta\ndescription: b');
+    const { runCommand } = await import('../src/commands.js');
+    const config: { skills: Record<string, boolean> } = { skills: {} };
+    const app = {
+      ctx: { cwd },
+      config,
+      projectTrusted: false,
+      listSkills: () => import('../src/skills.js').then(({ discoverSkills }) => discoverSkills({ home: HOME_DIR, cwd, projectTrusted: false }).then((l) => l.filter((s) => config.skills?.[s.name] !== false))),
+      reloadInstructions: async () => {},
+    } as never;
+    await runCommand(app, '/skill off alpha');
+    expect(config.skills).toEqual({ alpha: false });
+    const names = (await (app as { listSkills: () => Promise<Array<{ name: string }>> }).listSkills()).map((s) => s.name);
+    expect(names).toContain('beta');
+    expect(names).not.toContain('alpha'); // alpha is invisible to the agent (real ~/.claude skills may also appear)
+    await runCommand(app, '/skill on alpha');
+    expect(config.skills).toEqual({});
+        const back = (await (app as { listSkills: () => Promise<Array<{ name: string }>> }).listSkills()).map((s) => s.name);
+    expect(back).toContain('alpha');
+    expect(back).toContain('beta');
+  });
+
+  it('says so for an unknown skill name', async () => {
+    const { runCommand } = await import('../src/commands.js');
+    const app = { ctx: { cwd: tmp('x') }, config: { skills: {} }, projectTrusted: false, listSkills: async () => [], reloadInstructions: async () => {} } as never;
+    expect((await runCommand(app, '/skill off nope')).output).toMatch(/No skill "nope"/);
+  });
+
+  it('/skills marks off ones and /skill off rejects an unknown name', async () => {
+    const cwd = tmp('proj2');
+    skill(join(HOME_DIR, 'skills'), 'alpha', 'name: alpha\ndescription: a');
+    const { runCommand } = await import('../src/commands.js');
+    const config: { skills: Record<string, boolean> } = { skills: {} };
+    const app = {
+      ctx: { cwd },
+      config,
+      projectTrusted: false,
+      listSkills: () => import('../src/skills.js').then(({ discoverSkills }) => discoverSkills({ home: HOME_DIR, cwd, projectTrusted: false })),
+      reloadInstructions: async () => {},
+    } as never;
+    await runCommand(app, '/skill off alpha');
+    const listing = (await runCommand(app, '/skills')).output!;
+    expect(listing).toContain('(off)');
+    expect(listing).toContain('alpha');
   });
 });

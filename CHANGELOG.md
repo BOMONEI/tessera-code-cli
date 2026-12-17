@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.7 — 2026-12-08
+
+### Added
+- **Per-skill on/off switches** — `/skill off <name>` hides a skill everywhere (the prompt's skill section, the
+  skill tool, /skills) until `/skill on <name>`; `/skills` marks off ones with `(off)`. Saved as
+  `"skills": { "<name>": false }` in config.json, so it survives sessions. Only the user's command changes the
+  switch — the agent can neither disable its own limits nor re-enable a skill the user turned off.
+
+### Fixed
+- **The repo map is built only for git repositories.** Without git the file listing falls back to a directory
+  walk, and run in a home directory it crawled caches (`.bun`, `.Trash` — 10k paths) and mapped dependencies'
+  `.d.ts` files, costing over two minutes of disk reads per map and bloating the system prompt. No git, no map —
+  the same decision the project file list already makes.
+
 ## 0.8.6 — 2026-12-08
 
 ### Added

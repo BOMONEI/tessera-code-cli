@@ -59,12 +59,10 @@ describe('buildRepoMap', () => {
     }
   }, 30_000);
 
-  it('still maps a repository without git, via the directory walk fallback', async () => {
+  it('maps nothing without git (the walk would crawl a home directory: caches, .Trash, minutes of disk reads)', async () => {
     const cwd = repo(false);
     try {
-      const map = await buildRepoMap(cwd);
-      expect(map).toContain('src/util.ts');
-      expect(map).toContain('formatMoney');
+      expect(await buildRepoMap(cwd)).toBe('');
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

@@ -64,6 +64,12 @@ export async function buildRepoMap(cwd: string): Promise<string> {
   const hit = cache.get(cwd);
   if (hit && Date.now() - hit.at < REFRESH_MS) return hit.text;
   const listed = projectFiles(cwd);
+  // Only git repositories: the no-git listing is a directory walk that, run in a home directory, crawls caches
+  // (10k paths, seconds of disk reads) and maps dependencies' .d.ts files — the exact mess the map must not be.
+  if (!listed.git) {
+    cache.set(cwd, { at: Date.now(), text: '' });
+    return '';
+  }
   const candidates = listed.files.filter((p) => LANG_OF_EXT[extname(p).toLowerCase()]).slice(0, MAX_FILES);
   if (!candidates.length) return '';
   const mapped: FileSymbols[] = [];

@@ -15,7 +15,7 @@ import { checkApiKey, maskKey, removeProjectAllowRule, saveApiKey, saveGlobalSet
 import { apiFetch } from './providers/net.js';
 import { addPrompt, listPrompts, promptFile, removePrompt, type PromptScope } from './prompts.js';
 import { OAUTH_FLOWS, fetchCodexModels, forgetProvider, loginFlow, oauthFlow, oauthStatus } from './oauth.js';
-import { createSkill, installSkills, skillPrompt, skillTarget, type Skill } from './skills.js';
+import { createSkill, discoverSkills, installSkills, skillPrompt, skillTarget, type Skill } from './skills.js';
 import { projectTrust, trustProject } from './config.js';
 import { copyTargets, copyToClipboard } from './ui/clipboard.js';
 import { formatChecks, runDoctor } from './doctor.js';
@@ -387,24 +387,27 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
   },
   {
     name: 'skills',
-    description: 'list skills (yours, the project\'s and Claude\'s ~/.claude/skills)',
+    description: 'list skills (yours, the project\'s and Claude\'s ~/.claude/skills); off ones are marked',
     async run(app) {
-      const skills = await app.listSkills();
-      if (!skills.length) return { output: 'No skills yet. Add one: /skill install <git URL or folder> · /skill new <name>' };
+      const enabled = (s: Skill) => app.config.skills?.[s.name] !== false;
+      const skills = (await discoverSkills({ home: HOME_DIR, cwd: app.ctx.cwd, projectTrusted: app.projectTrusted })).filter(enabled || undefined);
+      const all = await discoverSkills({ home: HOME_DIR, cwd: app.ctx.cwd, projectTrusted: app.projectTrusted });
+      const usable = all.filter(enabled);
+      if (!all.length) return { output: 'No skills yet. Add one: /skill install <git URL or folder> · /skill new <name>' };
       const where: Record<Skill['source'], string> = { project: '.tessera/skills', global: '~/.tessera-code/skills', 'claude-project': '.claude/skills', claude: '~/.claude/skills' };
       return {
         output: [
-          ...skills.map((s) => `/${s.name.padEnd(24)} ${(s.description || '(no description)').replace(/\s+/g, ' ').slice(0, 90)}  · ${where[s.source]}`),
+          ...all.map((s) => `/${s.name.padEnd(24)} ${enabled(s) ? '' : '(off) '}${(s.description || '(no description)').replace(/\s+/g, ' ').slice(0, 90)}  · ${where[s.source]}`),
           '',
-          'The agent picks one when a task fits; /<name> [task] runs it directly. Manage: /skill install|new|remove',
-        ].join('\n'),
+          `The agent picks one when a task fits; /<name> [task] runs it directly. ${usable.length < all.length ? `${all.length - usable.length} off — /skill on <name>` : ''}Manage: /skill install|new|remove · /skill on|off <name>`,
+        ].filter(Boolean).join('\n'),
       };
     },
   },
   {
     name: 'skill',
-    description: 'manage skills: install <git URL|folder> [global|project] · new <name> [global|project] · remove <name>',
-    argHint: 'install|new|remove …',
+    description: 'manage skills: install <git URL|folder> [global|project] · new <name> [global|project] · remove <name> · on|off <name>',
+    argHint: 'install|new|remove|on|off …',
     async run(app, arg) {
       const [sub = '', target = '', scopeArg = 'global'] = arg.trim().split(/\s+/);
       const scope = scopeArg === 'project' ? 'project' : 'global';
@@ -418,6 +421,20 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
         await app.reloadInstructions();
         return { output };
       };
+      // on/off: a per-skill switch in config ("skills": { name: true|false }); a disabled skill is invisible to the
+      // agent (no prompt entry, not callable) until turned back on.
+      if ((sub === 'on' || sub === 'off') && target) {
+        const name = target.toLowerCase();
+        const all = await discoverSkills({ home: HOME_DIR, cwd: app.ctx.cwd, projectTrusted: app.projectTrusted });
+        if (!all.some((s) => s.name === name)) return { output: `No skill "${name}". See /skills.` };
+        const switches = { ...(app.config.skills ?? {}) };
+        if (sub === 'on') delete switches[name];
+        else switches[name] = false;
+        app.config.skills = switches;
+        await saveGlobalSetting('skills', switches);
+        await app.reloadInstructions();
+        return { output: sub === 'on' ? `/skill ${name} is on — usable again from your next message.` : `/skill ${name} is off — hidden from the agent until /skill on ${name}. Saved as the default.` };
+      }
       if (sub === 'install' && target) {
         const r = await installSkills(target, dir);
         const parts = [r.installed.length ? `Installed ${r.installed.map((n) => `/${n}`).join(', ')} into ${shown}.` : 'Nothing new installed.'];
@@ -426,7 +443,7 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       }
       if (sub === 'new' && target) return done(`Created ${await createSkill(target, dir)} — edit its description and instructions.`);
       if (sub === 'remove' && target) {
-        const skill = (await app.listSkills()).find((s) => s.name === target.toLowerCase());
+        const skill = (await discoverSkills({ home: HOME_DIR, cwd: app.ctx.cwd, projectTrusted: app.projectTrusted })).find((s) => s.name === target.toLowerCase());
         if (!skill) return { output: `No skill "${target}". See /skills.` };
         if (skill.source !== 'global' && skill.source !== 'project') return { output: `${skill.name} belongs to Claude (${skill.dir}); remove it there.` };
         await rm(skill.dir, { recursive: true, force: true });
@@ -435,7 +452,7 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
         await app.reloadInstructions();
         return { output: `Removed /${skill.name} (${skill.dir}).` };
       }
-      return { output: 'Usage: /skill install <git URL|folder> [global|project] · /skill new <name> [global|project] · /skill remove <name>' };
+      return { output: 'Usage: /skill install <git URL|folder> [global|project] · /skill new <name> [global|project] · /skill remove <name> · /skill on|off <name>' };
     },
   },
   {

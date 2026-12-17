@@ -68,6 +68,8 @@ export interface Config {
   repoMap: boolean;
   /** Which system prompt: tessera's built-in ("on"), only the environment data ("off"), or the user's own file. */
   builtinPrompt: SystemPromptMode;
+  /** Per-skill switches by name (as in /skills): "skills": { "epoly-dev": false } turns a skill off. */
+  skills: Record<string, boolean>;
   /** Other model providers: { "<id>": { apiKey?, baseURL?, zdr?, models? } } (see providers/registry.ts). Global config only. */
   providers: Record<string, ProviderSettings>;
   /** Signed-in AI Chat account: non-secret settings travel with it (providers, mcp, hooks and tokens never do). */
@@ -121,6 +123,7 @@ const DEFAULTS: Config = {
   multiAgent: false,
   repoMap: true,
   builtinPrompt: 'on',
+  skills: {},
   providers: {},
 };
 
@@ -229,6 +232,12 @@ export async function loadConfig(cwd: string, opts: { trusted: boolean }): Promi
     [...new Set([...Object.keys(gh), ...Object.keys(ph)])].map((k) => [k, [...(gh[k as keyof HooksConfig] ?? []), ...(ph[k as keyof HooksConfig] ?? [])]]),
   );
   merged.permissionMode = parsePermissionMode(merged.permissionMode, '"permissionMode" in config');
+  if (typeof merged.skills !== 'object' || merged.skills === null || Array.isArray(merged.skills)) {
+    throw new Error(`Invalid "skills" in config: use an object of { "<name>": true|false } (got ${JSON.stringify(merged.skills)}).`);
+  }
+  for (const [name, on] of Object.entries(merged.skills)) {
+    if (typeof on !== 'boolean') throw new Error(`Invalid "skills.${name}" in config: use true or false (got ${JSON.stringify(on)}).`);
+  }
   for (const k of ['subagents', 'multiAgent', 'fullscreen', 'repoMap'] as const) {
     if (typeof merged[k] !== 'boolean') throw new Error(`Invalid "${k}" in config: use true or false (got ${JSON.stringify(merged[k])}).`);
   }
