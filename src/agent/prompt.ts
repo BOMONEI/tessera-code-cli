@@ -5,10 +5,12 @@ import { homedir, platform, release } from 'node:os';
 import { execFile } from 'node:child_process';
 import { HOME_DIR } from '../config.js';
 import { primeProjectFiles, projectFileList } from './attachments.js';
+import { buildRepoMap } from './repomap.js';
 
 import { skillsSection, type Skill } from '../skills.js';
 import { shellPrefix } from '../shellpath.js';
 import { providerDef, splitModelId } from '../providers/registry.js';
+import { USER_SYSTEM_PROMPT, type SystemPromptMode } from '../config.js';
 
 const INSTRUCTION_FILES = ['TESSERA.md', 'AGENTS.md', 'CLAUDE.md'];
 
@@ -128,9 +130,15 @@ export function agentsSection(parallel: number): string {
   ].join('\n');
 }
 
-export async function buildSystemPrompt(cwd: string, modelId: string, skills: Skill[] = [], agents?: { parallel: number }): Promise<string> {
-  // git status, the file listing and instruction files are read concurrently.
-  const [gitBlock, , instructions, shell] = await Promise.all([gitInfo(cwd), primeProjectFiles(cwd), loadProjectInstructions(cwd), shellPrefix()]);
+export async function buildSystemPrompt(cwd: string, modelId: string, skills: Skill[] = [], agents?: { parallel: number }, repoMap = true, builtinPrompt: SystemPromptMode = 'on'): Promise<string> {
+  // git status, the file listing and instruction files are read concurrently (the map after the file walk it uses).
+  const [gitBlock, , instructions, shell, map] = await Promise.all([
+    gitInfo(cwd),
+    primeProjectFiles(cwd),
+    loadProjectInstructions(cwd),
+    shellPrefix(),
+    repoMap ? primeProjectFiles(cwd).then(() => buildRepoMap(cwd)) : Promise.resolve(''),
+  ]);
   const env = [
     `Working directory: ${cwd}`,
     `Platform: ${platform()} ${release()}`,
@@ -144,6 +152,8 @@ export async function buildSystemPrompt(cwd: string, modelId: string, skills: Sk
   ].join('\n');
   const files = projectFileList(cwd);
   const fileBlock = files ? `\n\n# Project files\n${files}` : '';
+  // The repo map adds the signature names of the most-referenced source files on top of the file list.
+  const mapBlock = map ? `\n\n# Repo map (signatures of the source files referenced most; read a file for its full text)\n${map}` : '';
   const instructionBlock = instructions.length
     ? `\n\n# Project instructions\nThese instructions come from the user. Where they conflict with the Principles above (for example "act directly" versus asking for approval first), these instructions win. Keep the Response style above unless an instruction explicitly asks for a different format or length.\n\n${instructions
         .map((i) => `## ${i.path}\n${i.content}`)
@@ -152,5 +162,17 @@ export async function buildSystemPrompt(cwd: string, modelId: string, skills: Sk
   const skillBlock = skills.length ? `\n\n${skillsSection(skills)}` : '';
   // The orchestrator role comes right after the working rules, so nothing dilutes it before the model reads it.
   const agentsBlock = agents ? `\n\n${agentsSection(agents.parallel)}` : '';
-  return `${BASE_PROMPT}\n\n${WORKING_RULES}${agentsBlock}${skillBlock}\n\n# Environment\n${env}${fileBlock}${instructionBlock}\n\n# Web search\nWeb search runs through MCP. exa is the primary search server; if it fails, times out or its tools are not connected, retry the same search with the parallel-search server (parallel-search). Do not give up on a needed search without trying both.\n\n# Session memory\nThe memo tool saves per-session notes. When the user asks you to remember something ("remember this", "save to memory", "메모리에 저장해줘") or states a lasting preference, save it with the memo tool; the note comes back to you with every prompt of this session. Never store secrets there.`;
+  const tail = `\n\n# Web search\nWeb search runs through MCP. exa is the primary search server; if it fails, times out or its tools are not connected, retry the same search with the parallel-search server (parallel-search). Do not give up on a needed search without trying both.\n\n# Session memory\nThe memo tool saves per-session notes. When the user asks you to remember something ("remember this", "save to memory", "메모리에 저장해줘") or states a lasting preference, save it with the memo tool; the note comes back to you with every prompt of this session. Never store secrets there.`;
+  // "user" mode sends the user's own file as the whole system prompt (their words only); a missing file is the
+  // caller's business — this falls back to the built-in one so the session still works.
+  if (builtinPrompt === 'user') {
+    try {
+      const text = (await readFile(USER_SYSTEM_PROMPT, 'utf8')).trim();
+      if (text) return text;
+    } catch {
+      // no file yet: the /system-prompt command tells the user where to put it
+    }
+  }
+  const head = builtinPrompt === 'off' ? '' : `${BASE_PROMPT}\n\n${WORKING_RULES}`;
+  return `${head}${agentsBlock}${skillBlock}\n\n# Environment\n${env}${fileBlock}${mapBlock}${instructionBlock}${tail}`;
 }

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const { GLOBAL_INSTRUCTIONS, HOME_DIR, ensureGlobalDefaults } = await import('../src/config.js');
+const { GLOBAL_INSTRUCTIONS, HOME_DIR, USER_SYSTEM_PROMPT, ensureGlobalDefaults } = await import('../src/config.js');
 const { SECTION, addPrompt, listPrompts, promptFile, removePrompt } = await import('../src/prompts.js');
 const { buildSystemPrompt, loadProjectInstructions, WORKING_RULES } = await import('../src/agent/prompt.js');
 const { runCommand } = await import('../src/commands.js');
@@ -156,5 +156,59 @@ describe('old default instructions', () => {
     writeFileSync(GLOBAL_INSTRUCTIONS, OLD_033 + '\n11. My own rule.\n');
     await ensureGlobalDefaults();
     expect(readFileSync(GLOBAL_INSTRUCTIONS, 'utf8')).toContain('11. My own rule.');
+  });
+});
+
+describe('/system-prompt: on | off | user', () => {
+  const cwd = () => mkdtempSync(join(tmpdir(), 'tessera-sysprompt-'));
+  function fakeApp() {
+    let reloads = 0;
+    const config = { builtinPrompt: 'on' as 'on' | 'off' | 'user' };
+    const app = { ctx: { cwd: cwd() }, config, listSkills: async () => [], reloadInstructions: async () => void reloads++ };
+    return { app: app as never, config, reloads: () => reloads };
+  }
+  beforeEach(() => rmSync(USER_SYSTEM_PROMPT, { force: true }));
+
+  it('"off" drops the built-in rules but keeps the environment data', async () => {
+    const system = await buildSystemPrompt(cwd(), 'm', [], undefined, true, 'off');
+    expect(system).not.toContain(WORKING_RULES);
+    expect(system).not.toContain('tessera-code, a fast and precise coding agent');
+    expect(system).toContain('# Environment');
+  });
+
+  it('"user" sends the user\'s file verbatim as the whole system prompt', async () => {
+    writeFileSync(USER_SYSTEM_PROMPT, 'MY OWN SYSTEM PROMPT. Nothing else goes in.');
+    const system = await buildSystemPrompt(cwd(), 'm', [], undefined, true, 'user');
+    expect(system).toBe('MY OWN SYSTEM PROMPT. Nothing else goes in.');
+  });
+
+  it('"user" without a file falls back to the built-in prompt', async () => {
+    const system = await buildSystemPrompt(cwd(), 'm', [], undefined, true, 'user');
+    expect(system).toContain(WORKING_RULES);
+  });
+
+  it('the command sets the mode, saves it and reloads the prompt', async () => {
+    const { app, config, reloads } = fakeApp();
+    const off = await runCommand(app, '/system-prompt off');
+    expect(config.builtinPrompt).toBe('off');
+    expect(off.output).toMatch(/off/);
+    expect(reloads()).toBe(1);
+    const bare = await runCommand(app, '/system-prompt'); // bare toggles off -> on
+    expect(config.builtinPrompt).toBe('on');
+    expect(bare.output).toMatch(/built-in/);
+    expect(reloads()).toBe(2);
+  });
+
+  it('"user" says where to put the file when it does not exist yet', async () => {
+    const { app, config } = fakeApp();
+    const out = await runCommand(app, '/system-prompt user');
+    expect(config.builtinPrompt).toBe('user');
+    expect(out.output).toMatch(/system-prompt\.md/);
+    expect(out.output).toMatch(/does not exist yet|not exist/);
+  });
+
+  it('rejects an unknown mode', async () => {
+    const { app } = fakeApp();
+    expect((await runCommand(app, '/system-prompt always')).output).toMatch(/Usage/);
   });
 });

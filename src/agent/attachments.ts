@@ -209,9 +209,9 @@ function entryOf(raw: string[] | undefined, cwd: string): FileList {
 
 /**
  * Only the first listing blocks; after that a stale list is returned at once and refreshed in the background, so
- * typing (completion runs per keystroke) never waits for git.
+ * typing (completion runs per keystroke) never waits for git. Also used by the repo map (agent/repomap.ts).
  */
-function projectFiles(cwd: string): FileList {
+export function projectFiles(cwd: string): FileList {
   const hit = fileCache.get(cwd);
   if (hit) {
     if (Date.now() - hit.at >= 30_000 && !hit.refreshing) {

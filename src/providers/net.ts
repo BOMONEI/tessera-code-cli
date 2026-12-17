@@ -62,30 +62,58 @@ export function isTransportError(e: unknown): boolean {
 }
 
 /**
+ * HTTP answers worth re-sending: rate limits (429) and transient server faults (502/503/504). Other statuses
+ * (400 bad request, 401 bad key) are application errors the retry must never mask.
+ */
+export function isRetryableStatus(e: unknown): boolean {
+  const code = (e as { statusCode?: number })?.statusCode;
+  return code === 429 || code === 502 || code === 503 || code === 504;
+}
+
+/** A 429/5xx response's Retry-After, in ms — undefined when absent or unparsable (the caller then uses its own
+ *  backoff). A header that says 0 means "retry now" and is honored as such; capped at 2 minutes. */
+export function retryAfterMs(e: unknown): number | undefined {
+  const err = e as { responseHeaders?: Record<string, string>; headers?: Record<string, string> };
+  const raw = err?.responseHeaders?.['retry-after'] ?? err?.headers?.['retry-after'];
+  const seconds = Number(raw);
+  return raw !== undefined && Number.isFinite(seconds) && seconds >= 0 && seconds <= 120 ? seconds * 1000 : undefined;
+}
+
+/**
  * Wraps a model so its stream setup is retried on a transport error, always on the SAME model: a stream that
  * dies before the first content byte (a connection drop, or a hang the fetch timeout kills) is re-requested
  * instead of failing the turn. A stream that already carried content is returned as-is and never re-run, and an
  * application error (a 400 from a bad request) surfaces untouched — a request is never moved to another model.
+ * A rate limit (429) or a transient server fault (502/503/504) is retried up to 3 times on its own schedule:
+ * the response's Retry-After when it says so, otherwise exponential backoff (3s, 6s, 12s, capped at 30s).
  */
 export function retrySameModel(model: LanguageModelV4, retries = 1, onRetry?: (error: unknown) => void): LanguageModelV4 {
-  // Only the SETUP is retried: doStream() is re-requested when it throws before any stream exists (a dropped or
-  // timed-out connection). A stream that has started is returned untouched and never re-run, and an application
-  // error (a 400) is not a transport error, so it surfaces at once. The retry is always on the same model.
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const run = async <T>(call: () => PromiseLike<T>): Promise<T> => {
     let last: unknown;
-    for (let attempt = 0; attempt <= retries; attempt++) {
+    let transport = 0; // quick fresh-connection attempts for a dropped stream
+    let rate = 0; // patient attempts for 429/5xx
+    for (;;) {
       try {
         return await call();
       } catch (e) {
         last = e;
-        if ((e as { name?: string })?.name === 'AbortError' || !isTransportError(e)) throw e;
-        if (attempt < retries) {
+        if ((e as { name?: string })?.name === 'AbortError') throw e;
+        if (isRetryableStatus(e) && rate < 3) {
+          rate++;
           onRetry?.(e);
-          await new Promise((resolve) => setTimeout(resolve, 1_500)); // a dropped connection is worth one quick fresh attempt
+          await sleep(retryAfterMs(e) ?? Math.min(1_500 * 2 ** rate, 30_000));
+          continue; // does not consume the transport retry: a busy server and a dropped socket are separate
         }
+        if (isTransportError(e) && transport < retries) {
+          transport++;
+          onRetry?.(e);
+          await sleep(1_500); // a dropped connection is worth one quick fresh attempt
+          continue;
+        }
+        throw e;
       }
     }
-    throw last;
   };
   return {
     specificationVersion: 'v4',

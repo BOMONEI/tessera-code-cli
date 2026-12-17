@@ -91,6 +91,7 @@ button.quiet { border-color: transparent; background: transparent; color: var(--
 .md table { border-collapse: collapse; display: block; overflow-x: auto; }
 .md th, .md td { border: 1px solid var(--border); padding: 4px 8px; }
 .md a { color: var(--accent); }
+.md img { max-width: 100%; max-height: 60vh; border-radius: 8px; border: 1px solid var(--border); display: block; margin: 6px 0; }
 .reasoning, .tool { color: var(--muted); }
 .reasoning summary, .tool summary { cursor: pointer; font-size: 13px; }
 .reasoning-body { white-space: pre-wrap; margin-top: 6px; }

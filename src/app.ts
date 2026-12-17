@@ -33,6 +33,7 @@ import { fileTools } from './tools/files.js';
 import { memoTools } from './tools/memo.js';
 import { searchTools } from './tools/search.js';
 import { shellTools } from './tools/shell.js';
+import { webFetchTool } from './tools/webfetch.js';
 
 export interface AppOptions {
   cwd: string;
@@ -196,7 +197,7 @@ export function guardTools(tools: ToolSet, hooks: HookRunner, permissions: Permi
 }
 
 export function buildTools(ctx: ToolContext): ToolSet {
-  return { ...fileTools(ctx), ...searchTools(ctx), ...shellTools(ctx), ...skillTools(ctx), ...memoTools(ctx) };
+  return { ...fileTools(ctx), ...searchTools(ctx), ...webFetchTool(ctx), ...shellTools(ctx), ...skillTools(ctx), ...memoTools(ctx) };
 }
 
 export async function createApp(opts: AppOptions): Promise<App> {
@@ -297,7 +298,8 @@ export async function createApp(opts: AppOptions): Promise<App> {
   // Subagents (task tool) when "subagents" or "multiAgent" is on; multi-agent lets up to 4 run at once.
   const agentsOn = () => config.subagents || config.multiAgent;
   const parallel = () => (config.multiAgent ? MULTI_AGENT_PARALLEL : 1);
-  const systemPrompt = async (modelId: string) => buildSystemPrompt(opts.cwd, modelId, await listSkills(), agentsOn() ? { parallel: parallel() } : undefined);
+  const systemPrompt = async (modelId: string) =>
+    buildSystemPrompt(opts.cwd, modelId, await listSkills(), agentsOn() ? { parallel: parallel() } : undefined, config.repoMap, config.builtinPrompt);
   let mcpTools: ToolSet = {};
   let mcpServerOf: Record<string, string> = {};
 

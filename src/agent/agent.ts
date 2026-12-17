@@ -1,6 +1,6 @@
 import { streamText, isStepCount, type ModelMessage, type ToolSet, type LanguageModelUsage } from 'ai';
 import { createModel, costOf } from '../providers/index.js';
-import { retrySameModel, isTransportError } from '../providers/net.js';
+import { retrySameModel, isTransportError, isRetryableStatus } from '../providers/net.js';
 import type { ModelInfo } from '../providers/catalog.js';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { recordSpend } from '../cost/ledger.js';
@@ -820,8 +820,8 @@ export class Agent {
                   failed = true;
                   yield { type: 'error', message: errorMessage(part.error) };
                 }
-              } else if (streamRetries < 1 && !signal?.aborted && isTransportError(part.error)) {
-                // The stream died mid-turn (network): restart the attempt once instead of failing the turn.
+              } else if (streamRetries < 1 && !signal?.aborted && (isTransportError(part.error) || isRetryableStatus(part.error))) {
+                // The stream died mid-turn (network, or a rate limit): restart the attempt once instead of failing it.
                 streamRetries++;
                 retryPending = true;
                 yield { type: 'info', text: 'stream dropped — retrying once (network)' };
@@ -853,7 +853,7 @@ export class Agent {
             failed = true;
             yield { type: 'error', message: errorMessage(e) };
           }
-        } else if (streamRetries < 1 && !signal?.aborted && isTransportError(e)) {
+        } else if (streamRetries < 1 && !signal?.aborted && (isTransportError(e) || isRetryableStatus(e))) {
           streamRetries++;
           retryPending = true;
           yield { type: 'info', text: 'stream dropped — retrying once (network)' };

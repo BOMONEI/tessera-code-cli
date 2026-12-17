@@ -61,3 +61,54 @@ describe('retrySameModel: a dropped stream is retried on the SAME model, never a
     expect(m.provider).toBe(base.provider);
   });
 });
+
+describe('rate limits and server faults are retried with backoff', () => {
+  it('retries a 429 three times (the max), then lets the fourth one through', async () => {
+    const calls: string[] = [];
+    const m = retrySameModel(modelOnce(calls, () => Object.assign(new Error('Too Many Requests'), { statusCode: 429 })));
+    await expect(m.doStream({ prompt: [] } as never)).rejects.toThrow(/Too Many Requests/);
+    expect(calls).toEqual(['doStream', 'doStream', 'doStream', 'doStream']); // 1 original + 3 retries
+  }, 200_000);
+
+  it('recovers when the third attempt finally succeeds', async () => {
+    const calls: string[] = [];
+    const m = retrySameModel(modelOnce(calls, (n) => (n < 3 ? Object.assign(new Error('overloaded'), { statusCode: 503 }) : undefined)));
+    const r = await m.doStream({ prompt: [] } as never);
+    expect(r).toBeDefined();
+    expect(calls).toHaveLength(3);
+  }, 200_000);
+
+  it('waits for the response\'s Retry-After instead of its own schedule', async () => {
+    const calls: string[] = [];
+    const started = Date.now();
+    const m = retrySameModel(modelOnce(calls, (n) =>
+      n === 1 ? Object.assign(new Error('rate limited'), { statusCode: 429, responseHeaders: { 'retry-after': '0' } }) : undefined,
+    ));
+    await m.doStream({ prompt: [] } as never);
+    expect(Date.now() - started).toBeLessThan(2_000); // Retry-After 0s wins over the 3s default backoff
+  });
+
+  it('never consumes the transport retry: a 429 then a dropped connection are both retried', async () => {
+    const calls: string[] = [];
+    const m = retrySameModel(
+      modelOnce(calls, (n) =>
+        n === 1
+          ? Object.assign(new Error('rate limited'), { statusCode: 429, responseHeaders: { 'retry-after': '0' } })
+          : n === 2
+            ? new Error('fetch failed')
+            : undefined,
+      ),
+      1,
+    );
+    const r = await m.doStream({ prompt: [] } as never);
+    expect(r).toBeDefined();
+    expect(calls).toEqual(['doStream', 'doStream', 'doStream']);
+  }, 200_000);
+
+  it('surfaces other statuses (401) immediately', async () => {
+    const calls: string[] = [];
+    const m = retrySameModel(modelOnce(calls, () => Object.assign(new Error('Unauthorized'), { statusCode: 401 })));
+    await expect(m.doStream({ prompt: [] } as never)).rejects.toThrow(/Unauthorized/);
+    expect(calls).toEqual(['doStream']);
+  });
+});

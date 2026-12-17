@@ -64,6 +64,10 @@ export interface Config {
   subagents: boolean;
   /** Let several subagents run in parallel (implies subagents). Both false: a single agent only. */
   multiAgent: boolean;
+  /** Add a repo map (signature names of the most-referenced source files) to the system prompt. */
+  repoMap: boolean;
+  /** Which system prompt: tessera's built-in ("on"), only the environment data ("off"), or the user's own file. */
+  builtinPrompt: SystemPromptMode;
   /** Other model providers: { "<id>": { apiKey?, baseURL?, zdr?, models? } } (see providers/registry.ts). Global config only. */
   providers: Record<string, ProviderSettings>;
   /** Signed-in AI Chat account: non-secret settings travel with it (providers, mcp, hooks and tokens never do). */
@@ -73,6 +77,12 @@ export interface Config {
 export const THINKING_LEVELS = ['low', 'medium', 'high'] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 const PERMISSION_MODES: readonly PermissionMode[] = ['default', 'acceptEdits', 'plan', 'bypass', 'dangerous'];
+
+/** /system-prompt: tessera's built-in prompt, none of it (only the environment data), or the user's own file. */
+export const SYSTEM_PROMPT_MODES = ['on', 'off', 'user'] as const;
+export type SystemPromptMode = (typeof SYSTEM_PROMPT_MODES)[number];
+/** The file "/system-prompt user" sends as the whole system prompt. */
+export const USER_SYSTEM_PROMPT = join(HOME_DIR, 'system-prompt.md');
 
 /**
  * A local (stdio) or remote (HTTP) MCP server. `type` ("local" | "remote") is accepted for opencode-style entries and
@@ -109,6 +119,8 @@ const DEFAULTS: Config = {
   updateCheck: true,
   subagents: false,
   multiAgent: false,
+  repoMap: true,
+  builtinPrompt: 'on',
   providers: {},
 };
 
@@ -217,7 +229,7 @@ export async function loadConfig(cwd: string, opts: { trusted: boolean }): Promi
     [...new Set([...Object.keys(gh), ...Object.keys(ph)])].map((k) => [k, [...(gh[k as keyof HooksConfig] ?? []), ...(ph[k as keyof HooksConfig] ?? [])]]),
   );
   merged.permissionMode = parsePermissionMode(merged.permissionMode, '"permissionMode" in config');
-  for (const k of ['subagents', 'multiAgent', 'fullscreen'] as const) {
+  for (const k of ['subagents', 'multiAgent', 'fullscreen', 'repoMap'] as const) {
     if (typeof merged[k] !== 'boolean') throw new Error(`Invalid "${k}" in config: use true or false (got ${JSON.stringify(merged[k])}).`);
   }
   if (typeof merged.showThinking !== 'boolean') throw new Error(`Invalid "showThinking" in config: use true or false (got ${JSON.stringify(merged.showThinking)}).`);
@@ -238,6 +250,9 @@ export async function loadConfig(cwd: string, opts: { trusted: boolean }): Promi
   if (typeof merged.thinking !== 'boolean') throw new Error(`Invalid "thinking" in config: use true or false (got ${JSON.stringify(merged.thinking)}).`);
   if (!THINKING_LEVELS.includes(merged.thinkingLevel)) {
     throw new Error(`Invalid "thinkingLevel" in config: use one of ${THINKING_LEVELS.join(', ')} (got ${JSON.stringify(merged.thinkingLevel)}).`);
+  }
+  if (!SYSTEM_PROMPT_MODES.includes(merged.builtinPrompt)) {
+    throw new Error(`Invalid "builtinPrompt" in config: use one of ${SYSTEM_PROMPT_MODES.join(', ')} (got ${JSON.stringify(merged.builtinPrompt)}).`);
   }
   return merged;
 }

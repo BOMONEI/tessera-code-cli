@@ -2,7 +2,7 @@ import { readdir, readFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { App, AgentsMode } from './app.js';
-import { HOME_DIR, THINKING_LEVELS, type ThinkingLevel } from './config.js';
+import { HOME_DIR, SYSTEM_PROMPT_MODES, THINKING_LEVELS, USER_SYSTEM_PROMPT, type SystemPromptMode, type ThinkingLevel } from './config.js';
 import { GO_LIMITS, spendWindows } from './cost/ledger.js';
 import { isZdr, localModels, modelIsZdr, usableModels, type ModelInfo } from './providers/catalog.js';
 import { OPENCODE_GO, allProviderDefs, providerDef, providerIsZdr, providerKey, providerSettings, setProviderSettings, splitModelId } from './providers/registry.js';
@@ -638,6 +638,41 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
     },
   },
   {
+    name: 'system-prompt',
+    description: `which system prompt: on | off | user (your own: ${USER_SYSTEM_PROMPT}); bare shows the mode`,
+    argHint: '[on|off|user]',
+    async run(app, arg) {
+      const modes = SYSTEM_PROMPT_MODES as readonly string[];
+      if (arg && !modes.includes(arg)) return { output: `Usage: /system-prompt [on|off|user]` };
+      const next: SystemPromptMode = (arg || (app.config.builtinPrompt === 'on' ? 'off' : 'on')) as SystemPromptMode;
+      app.config.builtinPrompt = next;
+      await saveGlobalSetting('builtinPrompt', next);
+      await app.reloadInstructions(); // applies from the next request
+      const exists = await readFile(USER_SYSTEM_PROMPT, 'utf8').then(() => true, () => false);
+      if (next === 'user') {
+        return {
+          output: exists
+            ? `System prompt: your own file (${USER_SYSTEM_PROMPT}), sent as the whole system prompt. Applies from your next message.`
+            : `System prompt: "user" set, but ${USER_SYSTEM_PROMPT} does not exist yet — the built-in prompt stays until you create it (any editor; it is sent verbatim).`,
+        };
+      }
+      return {
+        output:
+          next === 'on'
+            ? 'System prompt: the built-in one (persona and working rules). Applies from your next message. Saved as the default.'
+            : 'System prompt: off — only environment data (working dir, model, git, project files) goes in the system slot. Applies from your next message. Saved as the default.',
+      };
+    },
+    async suggest(app) {
+      const current = app.config.builtinPrompt;
+      return [
+        { value: 'on', hint: `${current === 'on' ? 'current · ' : ''}tessera's built-in prompt` },
+        { value: 'off', hint: `${current === 'off' ? 'current · ' : ''}only environment data` },
+        { value: 'user', hint: `${current === 'user' ? 'current · ' : ''}your own file: ${USER_SYSTEM_PROMPT}` },
+      ];
+    },
+  },
+  {
     name: 'memo',
     description: 'save a note for this session: /memo <text> · list: /memo · remove: /memo remove <n> (rides every prompt)',
     argHint: '[<text> | remove <n>]',
@@ -1220,7 +1255,7 @@ export async function loadCommands(cwd: string, skills: Skill[] = []): Promise<S
 }
 
 /** Bare commands whose own no-argument behavior stays: /resume and /agents already open their own picker. */
-const BARE_HAS_BEHAVIOR = new Set(['resume', 'agents']);
+const BARE_HAS_BEHAVIOR = new Set(['resume', 'agents', 'system-prompt']); // bare toggles the mode
 /** Commands whose picker select honors the ctrl+s "save as the default" flag. */
 const SAVABLE = new Set(['model', 'think']);
 

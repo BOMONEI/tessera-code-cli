@@ -44,7 +44,12 @@ md.use({
       const text = this.parser.parseInline(token.tokens);
       return SAFE_URL.test(token.href) ? `<a href="${escapeHtml(token.href)}" target="_blank" rel="noopener noreferrer">${text}</a>` : text;
     },
-    image: (token: Tokens.Image) => escapeHtml(`[${token.text}]`),
+    image: (token: Tokens.Image) => {
+      // http(s) and inline data images render (lazy, no referrer); anything else stays bracketed text, like before.
+      const src = /^https?:\/\//i.test(token.href) || /^data:image\/(png|jpeg|gif|webp);base64,/i.test(token.href) ? token.href : '';
+      if (!src) return escapeHtml(`[${token.text}]`);
+      return `<img src="${escapeHtml(src)}" alt="${escapeHtml(token.text)}" loading="lazy" referrerpolicy="no-referrer">`;
+    },
   },
 });
 const markdown = (text: string) => md.parse(text, { async: false }) as string;

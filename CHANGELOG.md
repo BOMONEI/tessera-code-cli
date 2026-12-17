@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.8.6 — 2026-12-08
+
+### Added
+- **webfetch tool** — fetches a URL you already know and reads it as text: HTML becomes readable text with link
+  URLs kept, JSON and plain text pass through, binaries are refused with a note. Safe by construction: link-local
+  (cloud metadata) addresses are refused outright, loopback/private hosts always prompt and are never remembered,
+  redirects are re-validated per hop, 5 MB body cap, 30 s timeout.
+- **Background bash** — `bash` gained `run_in_background`: it returns at once with a job id (`bash_1`), and two new
+  tools read and manage it — `bash_output` (output so far, offset slicing for long logs, running/exit/killed status)
+  and `bash_kill`. Background jobs have no default timeout, so a long build or a dev server runs to completion
+  while the session continues.
+- **Repo map** (Aider-style) — the signature names (functions, classes, types…) of the source files referenced
+  most by the rest of the code, grouped by file and cut at ~1.7k tokens, as a `# Repo map` block in the system
+  prompt. Regex extraction per language (TS/JS, Python, Go, Java/Kotlin/C#, Rust, Ruby) — no new dependencies,
+  cached for 10 minutes. `"repoMap": false` in config.json turns it off.
+- **/system-prompt on | off | user** — chooses which system prompt is used. `on` is tessera's built-in persona and
+  working rules (the default); `off` sends only environment data (cwd, model, git, project files); `user` sends
+  `~/.tessera-code/system-prompt.md` verbatim as the whole system prompt (until that file exists the built-in one
+  stands). Bare `/system-prompt` toggles; the choice is saved as `"builtinPrompt"` in config.json.
+
+### Fixed
+- **429 and transient 5xx responses are retried with backoff** instead of failing the turn: up to three attempts,
+  waiting for the response's Retry-After when present, else exponential backoff (3 s → 6 s → 12 s, capped at 30 s);
+  a rate limit mid-stream also restarts the attempt once. Application errors (400, 401) still surface untouched.
+- **The phone client now renders images** — markdown images were shown as bracketed text; http(s) and inline data
+  images display (lazy-loaded, no referrer, size-capped by CSS).
+
 ## 0.8.5 — 2026-12-08
 
 ### Fixed
