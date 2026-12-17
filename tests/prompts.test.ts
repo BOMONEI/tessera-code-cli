@@ -169,10 +169,14 @@ describe('/system-prompt: on | off | user', () => {
   }
   beforeEach(() => rmSync(USER_SYSTEM_PROMPT, { force: true }));
 
-  it('"off" drops the built-in rules but keeps the environment data', async () => {
+  it('"off" drops the built-in rules and the instruction files, keeping only environment data', async () => {
+    writeFileSync(GLOBAL_INSTRUCTIONS, 'GLOBAL-INSTRUCTION-MUST-NOT-APPEAR');
     const system = await buildSystemPrompt(cwd(), 'm', [], undefined, true, 'off');
     expect(system).not.toContain(WORKING_RULES);
     expect(system).not.toContain('tessera-code, a fast and precise coding agent');
+    expect(system).not.toContain('GLOBAL-INSTRUCTION-MUST-NOT-APPEAR');
+    expect(system).not.toContain('# Project instructions');
+    expect(system).not.toContain('# Repo map');
     expect(system).toContain('# Environment');
   });
 

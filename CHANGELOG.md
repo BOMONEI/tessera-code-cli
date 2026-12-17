@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.8 — 2026-12-08
+
+### Changed
+- **`/system-prompt off` now reads no instruction files.** It used to drop the built-in rules but still send
+  TESSERA.md, AGENTS.md and CLAUDE.md — on machines where those are large knowledge bases the system prompt
+  stayed too big for a small local model. Off now skips reading them (and the repo map): only environment data
+  (a few hundred bytes) goes in the system slot. `user` keeps its fallback to the built-in prompt while
+  `~/.tessera-code/system-prompt.md` does not exist yet.
+
 ## 0.8.7 — 2026-12-08
 
 ### Added

@@ -676,8 +676,8 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       return {
         output:
           next === 'on'
-            ? 'System prompt: the built-in one (persona and working rules). Applies from your next message. Saved as the default.'
-            : 'System prompt: off — only environment data (working dir, model, git, project files) goes in the system slot. Applies from your next message. Saved as the default.',
+            ? 'System prompt: the built-in one (persona and working rules, plus TESSERA.md/AGENTS.md/CLAUDE.md). Applies from your next message. Saved as the default.'
+            : 'System prompt: off — no built-in rules and no TESSERA.md/AGENTS.md/CLAUDE.md; only environment data (working dir, model, git, project files) goes in the system slot. Applies from your next message. Saved as the default.',
       };
     },
     async suggest(app) {

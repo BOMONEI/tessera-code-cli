@@ -131,13 +131,16 @@ export function agentsSection(parallel: number): string {
 }
 
 export async function buildSystemPrompt(cwd: string, modelId: string, skills: Skill[] = [], agents?: { parallel: number }, repoMap = true, builtinPrompt: SystemPromptMode = 'on'): Promise<string> {
+  // Off and user modes read none of the instruction files (TESSERA.md, AGENTS.md, CLAUDE.md): off sends only the
+  // environment data, user mode's whole prompt is the user's own file.
+  const lean = builtinPrompt !== 'on';
   // git status, the file listing and instruction files are read concurrently (the map after the file walk it uses).
   const [gitBlock, , instructions, shell, map] = await Promise.all([
     gitInfo(cwd),
-    primeProjectFiles(cwd),
-    loadProjectInstructions(cwd),
+    primeProjectFiles(cwd), // the walk also feeds completions and @-mentions, so it is primed in every mode
+    lean ? Promise.resolve([]) : loadProjectInstructions(cwd),
     shellPrefix(),
-    repoMap ? primeProjectFiles(cwd).then(() => buildRepoMap(cwd)) : Promise.resolve(''),
+    lean ? Promise.resolve('') : repoMap ? primeProjectFiles(cwd).then(() => buildRepoMap(cwd)) : Promise.resolve(''),
   ]);
   const env = [
     `Working directory: ${cwd}`,
@@ -163,16 +166,17 @@ export async function buildSystemPrompt(cwd: string, modelId: string, skills: Sk
   // The orchestrator role comes right after the working rules, so nothing dilutes it before the model reads it.
   const agentsBlock = agents ? `\n\n${agentsSection(agents.parallel)}` : '';
   const tail = `\n\n# Web search\nWeb search runs through MCP. exa is the primary search server; if it fails, times out or its tools are not connected, retry the same search with the parallel-search server (parallel-search). Do not give up on a needed search without trying both.\n\n# Session memory\nThe memo tool saves per-session notes. When the user asks you to remember something ("remember this", "save to memory", "메모리에 저장해줘") or states a lasting preference, save it with the memo tool; the note comes back to you with every prompt of this session. Never store secrets there.`;
-  // "user" mode sends the user's own file as the whole system prompt (their words only); a missing file is the
-  // caller's business — this falls back to the built-in one so the session still works.
+  // "user" mode sends the user's own file as the whole system prompt (their words only); a missing file falls
+  // back to the built-in one so the session still works — the /system-prompt command points to the file.
   if (builtinPrompt === 'user') {
     try {
       const text = (await readFile(USER_SYSTEM_PROMPT, 'utf8')).trim();
       if (text) return text;
     } catch {
-      // no file yet: the /system-prompt command tells the user where to put it
+      // no file yet
     }
   }
+  // 'on' and the user-file fallback (no file yet) carry the built-in rules; 'off' does not.
   const head = builtinPrompt === 'off' ? '' : `${BASE_PROMPT}\n\n${WORKING_RULES}`;
   return `${head}${agentsBlock}${skillBlock}\n\n# Environment\n${env}${fileBlock}${mapBlock}${instructionBlock}${tail}`;
 }
