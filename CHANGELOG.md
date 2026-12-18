@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.10 — 2026-12-08
+
+### Changed
+- **The built-in system prompt is 38% shorter** (8,125 → 5,074 characters, ~2.0k → ~1.3k tokens) — same content in
+  fewer words: all ten working rules, every principle, the delegate-by-default policy and the playwright
+  live-check offer are kept, only the wording is compressed. The system prompt rides every request, so this cuts
+  the prefill on every turn — most of all on models without a server-side prompt cache (local models).
+
 ## 0.8.9 — 2026-12-08
 
 ### Added
