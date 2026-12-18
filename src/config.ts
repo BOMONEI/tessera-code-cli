@@ -40,6 +40,8 @@ export interface Config {
   /** Persistent tool permission rules, e.g. "bash(npm test)" or "edit". */
   allow: string[];
   mcpServers: Record<string, McpServerConfig>;
+  /** The raw mcpServers record before "enabled": false filtering (built-ins included); /mcp lists off servers from it. */
+  mcpServersAll?: Record<string, McpServerConfig>;
   hooks: HooksConfig;
   /** Let reasoning models think before answering (slower, more accurate). Toggle at runtime with ctrl+t or /think. */
   thinking: boolean;
@@ -220,11 +222,9 @@ export async function loadConfig(cwd: string, opts: { trusted: boolean }): Promi
   const legacy = (project.autoCompactTokens ?? global.autoCompactTokens) as unknown;
   if (typeof legacy === 'number' && project.contextLimit === undefined && global.contextLimit === undefined) merged.contextLimit = legacy;
   merged.allow = [...new Set([...((global.allow as string[]) ?? []), ...(await userProjectAllow(cwd)), ...((project.allow as string[]) ?? [])])];
-  merged.mcpServers = Object.fromEntries(
-    Object.entries({ ...DEFAULT_MCP_SERVERS, ...(global.mcpServers as object), ...(project.mcpServers as object) } as Record<string, McpServerConfig>).filter(
-      ([, s]) => s && s.enabled !== false,
-    ),
-  );
+  const allServers = { ...DEFAULT_MCP_SERVERS, ...(global.mcpServers as object), ...(project.mcpServers as object) } as Record<string, McpServerConfig>;
+  merged.mcpServersAll = allServers;
+  merged.mcpServers = Object.fromEntries(Object.entries(allServers).filter(([, s]) => s && s.enabled !== false));
   // Hooks from both levels run; global first.
   const gh = (global.hooks ?? {}) as HooksConfig;
   const ph = (project.hooks ?? {}) as HooksConfig;

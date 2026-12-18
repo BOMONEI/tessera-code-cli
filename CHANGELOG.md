@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.9 — 2026-12-08
+
+### Added
+- **`/mcp on | off`** — enables and disables MCP servers. `/mcp off` turns every server off (with a name, just
+  that one: `/mcp off playwright`), `/mcp on` turns them back on. Saved globally as `"enabled"` in config.json's
+  `mcpServers`, so the choice survives sessions, and applied at once through the same reconnect `/mcp reload`
+  uses — the server's tools disappear from the next message and reappear when it reconnects. `/mcp` lists
+  turned-off servers as `○ name: off (/mcp on name)`. Only the user's command changes the switch.
+
 ## 0.8.8 — 2026-12-08
 
 ### Changed

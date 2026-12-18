@@ -183,3 +183,45 @@ describe('playwright browser ensure', () => {
     expect(spawns).toEqual([]);
   }));
 });
+
+describe('/mcp on|off (per-server switches)', () => {
+  const run = (app: unknown, cmd: string) => import('../src/commands.js').then(({ runCommand }) => runCommand(app as never, cmd));
+
+  it('turns one, all, and all back on — saved to config.json and reconnected', async () => {
+    const { GLOBAL_CONFIG } = await import('../src/config.js');
+    const { readFile } = await import('node:fs/promises');
+    const config = {
+      mcpServers: { exa: { type: 'remote', url: 'https://mcp.exa.ai/mcp' }, playwright: { type: 'local', command: 'npx' } },
+      mcpServersAll: {},
+    };
+    let reloaded = 0;
+    const app = { ctx: { cwd: '/tmp' }, listSkills: async () => [], config, reloadMcp: async () => { reloaded++; return [{ name: 'exa', ok: true, tools: ['x'] }, { name: 'playwright', ok: true, tools: [] }]; } };
+    await run(app, '/mcp off playwright');
+    expect(config.mcpServers).toEqual({ exa: { type: 'remote', url: 'https://mcp.exa.ai/mcp' } });
+    const saved = JSON.parse(await readFile(GLOBAL_CONFIG, 'utf8'));
+    expect(saved.mcpServers.playwright.enabled).toBe(false); // survives sessions
+    expect(reloaded).toBe(1);
+    await run(app, '/mcp off'); // no name: every server
+    expect(config.mcpServers).toEqual({});
+    await run(app, '/mcp on'); // no name: every server back
+    expect(config.mcpServers).toEqual(saved.mcpServers && {
+      exa: { type: 'remote', url: 'https://mcp.exa.ai/mcp', enabled: true },
+      playwright: { type: 'local', command: 'npx', enabled: true },
+    });
+    expect(reloaded).toBe(3);
+  });
+
+  it('rejects an unknown server name and lists off ones in /mcp', async () => {
+    const app = {
+      ctx: { cwd: '/tmp' },
+      listSkills: async () => [],
+      config: { mcpServers: { exa: { type: 'remote', url: 'u' } }, mcpServersAll: { exa: { enabled: true }, gone: { enabled: false } } },
+      mcpReady: Promise.resolve(),
+      mcpStatus: [{ name: 'exa', ok: true, tools: ['x'] }],
+    };
+    expect((await run(app, '/mcp off nope')).output).toMatch(/No MCP server "nope"/);
+    const listing = (await run(app, '/mcp')).output;
+    expect(listing).toContain('● exa');
+    expect(listing).toMatch(/○ gone: off/);
+  });
+});

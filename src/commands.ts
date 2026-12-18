@@ -2,7 +2,7 @@ import { readdir, readFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { App, AgentsMode } from './app.js';
-import { HOME_DIR, SYSTEM_PROMPT_MODES, THINKING_LEVELS, USER_SYSTEM_PROMPT, type SystemPromptMode, type ThinkingLevel } from './config.js';
+import { HOME_DIR, SYSTEM_PROMPT_MODES, THINKING_LEVELS, USER_SYSTEM_PROMPT, type McpServerConfig, type SystemPromptMode, type ThinkingLevel } from './config.js';
 import { GO_LIMITS, spendWindows } from './cost/ledger.js';
 import { isZdr, localModels, modelIsZdr, usableModels, type ModelInfo } from './providers/catalog.js';
 import { OPENCODE_GO, allProviderDefs, providerDef, providerIsZdr, providerKey, providerSettings, setProviderSettings, splitModelId } from './providers/registry.js';
@@ -1155,19 +1155,49 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
   },
   {
     name: 'mcp',
-    description: 'show MCP server status; reload: re-read the config and reconnect (keeps the conversation)',
-    argHint: '[reload]',
+    description: 'show MCP server status; reload: re-read the config and reconnect; on/off: enable/disable — with no name, all servers',
+    argHint: '[reload | on|off [server]]',
     async run(app, arg) {
-      const sub = arg.trim().toLowerCase();
-      if (sub && sub !== 'reload') return { output: 'Usage: /mcp · /mcp reload' };
-      const status = sub === 'reload' ? await app.reloadMcp() : (await app.mcpReady, app.mcpStatus);
+      const [verb = '', target = ''] = arg.trim().toLowerCase().split(/\s+/);
+      if (verb === 'on' || verb === 'off') {
+        // The full record (mcpServersAll keeps "enabled": false entries) — otherwise turning everything off
+        // would empty the list and leave nothing to turn back on.
+        const servers: Record<string, McpServerConfig> = { ...(app.config.mcpServersAll ?? {}), ...app.config.mcpServers };
+        const names = Object.keys(servers);
+        if (!names.length) return { output: 'No MCP servers configured. Add "mcpServers" to .tessera/settings.json or ~/.tessera-code/config.json.' };
+        if (target && !names.includes(target)) return { output: `No MCP server "${target}". Configured: ${names.join(', ')}` };
+        // Saved globally (like "skills"), so the choice survives sessions; then reconnected at once, like /mcp reload.
+        const affected = target ? [target] : names;
+        for (const name of affected) servers[name] = { ...servers[name]!, enabled: verb === 'on' };
+        await saveGlobalSetting('mcpServers', servers);
+        app.config.mcpServersAll = servers;
+        app.config.mcpServers = Object.fromEntries(Object.entries(servers).filter(([, s]) => s.enabled !== false));
+        const status = await app.reloadMcp();
+        const lines = [
+          `${verb === 'on' ? 'Enabled' : 'Disabled'} ${affected.length === 1 ? `MCP server "${affected[0]}"` : `all ${affected.length} MCP servers`}. Saved to ~/.tessera-code/config.json.`,
+          ...status.map((s) => (s.ok ? `● ${s.name}: ${s.tools.length} tools` : `✗ ${s.name}: ${s.error}`)),
+        ];
+        return { output: lines.join('\n') };
+      }
+      if (verb && verb !== 'reload') return { output: 'Usage: /mcp · /mcp reload · /mcp on [server] · /mcp off [server]' };
+      const status = verb === 'reload' ? await app.reloadMcp() : (await app.mcpReady, app.mcpStatus);
       if (!status.length) return { output: 'No MCP servers configured. Add "mcpServers" to .tessera/settings.json or ~/.tessera-code/config.json, then /mcp reload.' };
       const lines = status.map((s) => (s.ok ? `● ${s.name}: ${s.tools.length} tools (${s.tools.join(', ')})` : `✗ ${s.name}: ${s.error}`));
-      if (sub === 'reload') lines.unshift(`Reloaded MCP servers: ${status.filter((s) => s.ok).length}/${status.length} connected. Their tools are available from the next message.`);
+      if (verb === 'reload') lines.unshift(`Reloaded MCP servers: ${status.filter((s) => s.ok).length}/${status.length} connected. Their tools are available from the next message.`);
+      // Servers turned off in config ("enabled": false) are filtered out by loadConfig; list them so /mcp on knows.
+      const offNames = Object.entries(app.config.mcpServersAll ?? {})
+        .filter(([, s]) => s.enabled === false)
+        .filter(([name]) => !status.some((s) => s.name === name))
+        .map(([name]) => `○ ${name}: off (/mcp on ${name})`);
+      if (offNames.length) lines.push('', ...offNames);
       return { output: lines.join('\n') };
     },
     async suggest() {
-      return [{ value: 'reload', hint: 're-read config.json / .tessera/settings.json and reconnect' }];
+      return [
+        { value: 'reload', hint: 're-read config.json / .tessera/settings.json and reconnect' },
+        { value: 'on', hint: 'enable a server (no name: all)' },
+        { value: 'off', hint: 'disable a server (no name: all)' },
+      ];
     },
   },
   {
@@ -1272,7 +1302,7 @@ export async function loadCommands(cwd: string, skills: Skill[] = []): Promise<S
 }
 
 /** Bare commands whose own no-argument behavior stays: /resume and /agents already open their own picker. */
-const BARE_HAS_BEHAVIOR = new Set(['resume', 'agents', 'system-prompt']); // bare toggles the mode
+const BARE_HAS_BEHAVIOR = new Set(['resume', 'agents', 'system-prompt', 'mcp']); // bare prints the status
 /** Commands whose picker select honors the ctrl+s "save as the default" flag. */
 const SAVABLE = new Set(['model', 'think']);
 
