@@ -193,12 +193,13 @@ export function pruneToolResults(messages: ModelMessage[], protect = 12): { mess
   return changed ? { messages: out, saved } : undefined;
 }
 
-/** Compaction keeps a verbatim tail (claude-code keeps a short tail; gemini keeps 30%): the last messages worth up
- *  to 25% of the history (8k–40k tokens) stay as-is and only the older part is summarized. The tail always starts
- *  at a user message, so a tool call is never cut from its result. */
-const TAIL_SHARE = 0.25;
-const TAIL_MIN_TOKENS = 8_000;
-const TAIL_MAX_TOKENS = 40_000;
+/** Compaction keeps a verbatim tail (claude-code keeps a short one): the last messages worth up to 10% of the
+ *  history (4k–16k tokens) stay as-is and only the older part is summarized — on a 128k window this leaves ~111k
+ *  free after a compaction instead of ~94k. The tail always starts at a user message, so a tool call is never cut
+ *  from its result. */
+const TAIL_SHARE = 0.10;
+const TAIL_MIN_TOKENS = 4_000;
+const TAIL_MAX_TOKENS = 16_000;
 
 export function splitForCompaction(messages: ModelMessage[]): [ModelMessage[], ModelMessage[]] {
   const budget = Math.min(TAIL_MAX_TOKENS, Math.max(TAIL_MIN_TOKENS, Math.round(estimateMessagesTokens(messages) * TAIL_SHARE)));

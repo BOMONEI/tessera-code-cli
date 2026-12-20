@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.11 — 2026-12-08
+
+### Changed
+- **The built-in system prompt is halved from the original** — 8,125 → 4,154 characters (~2.0k → ~1.0k tokens) after
+  a second compression pass (0.8.10 took it to 5,074). Every rule stays: all ten working rules, the
+  delegate-by-default policy, the playwright live-check offer, batching and path:line references — only the wording
+  is compressed. The system prompt rides every request, so this cuts prefill every turn, most on local models
+  without a prompt cache.
+- **Compaction frees more context on small windows.** The verbatim tail kept after a compaction shrinks from 25%
+  of the history (8k–40k tokens) to 10% (4k–16k), and the trigger rises from 90% to 92% of the hard ceiling (95%
+  of the model window). On a 128k model the context after a compaction drops from ~34k to ~15k tokens — ~113k free
+  to keep working — while ~9.7k tokens of buffer remain to absorb the token estimator's error.
+
 ## 0.8.10 — 2026-12-08
 
 ### Changed

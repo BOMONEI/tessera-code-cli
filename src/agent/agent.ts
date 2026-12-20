@@ -251,7 +251,7 @@ function isContextOverflow(e: unknown): boolean {
  * the older part is summarized in one pass and the turn restarts on a small history. Clearing old tool results is
  * used only on the overflow safety net (a provider 400), where it can free the window without a model call.
  */
-const COMPACT_AT_FRACTION = 0.9;
+const COMPACT_AT_FRACTION = 0.92; // 92% of the ceiling: a compromise — later compaction than Codex's 90%, while keeping ~9.7k tokens of buffer to absorb the token estimator's error on a 128k window
 
 export class Agent {
   messages: ModelMessage[];
@@ -397,7 +397,7 @@ export class Agent {
   }
 
   /** Effective cap (the hard ceiling): the configured limit, or 95% of the model's own window if that is lower.
-   *  Auto-compaction is triggered at COMPACT_AT_FRACTION of this (the Codex 90%/95% pair). */
+   *  Auto-compaction is triggered at COMPACT_AT_FRACTION of this (the ceiling is 95%, the trigger 92%). */
   get contextLimit(): number {
     const c = this.model.context;
     return c > 0 ? Math.min(this.opts.contextLimit, Math.floor(c * 0.95)) : this.opts.contextLimit;

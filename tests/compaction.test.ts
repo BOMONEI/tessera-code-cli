@@ -87,7 +87,7 @@ const model: ModelInfo = { id: 'mock', name: 'mock', format: 'chat', context: 1_
 const big = tool({ description: 'big output', inputSchema: z.object({}), execute: async () => 'x'.repeat(2000) });
 const edit = tool({ description: 'edit', inputSchema: z.object({}), execute: async () => 'edited' });
 
-/** `window`: the model's context window. Mid-turn compaction happens only near it (90%); see the tests below. */
+/** `window`: the model's context window. Mid-turn compaction happens only near it (92%); see the tests below. */
 function agent(contextLimit: number, window = model.context) {
   return new Agent({ model: { ...model, context: window }, apiKey: 'k', sessionId: 's', system: 'sys', tools: { big }, maxSteps: 10, thinking: false, contextLimit });
 }
@@ -357,8 +357,8 @@ describe('context limit', () => {
   it('caps the limit at 95% of the model window (the hard ceiling)', () => {
     const a = new Agent({ model: { ...model, context: 100_000 }, apiKey: 'k', sessionId: 's', system: '', tools: {}, maxSteps: 1, thinking: false, contextLimit: 300_000 });
     expect(a.contextLimit).toBe(95_000);
-    // compaction is triggered at 90% of that, Codex-style.
-    expect(Math.floor(a.contextLimit * 0.9)).toBe(85_500);
+    // compaction is triggered at 92% of that.
+    expect(Math.floor(a.contextLimit * 0.92)).toBe(87_400); // floor(95_000 × 0.92)
   });
 });
 
@@ -442,17 +442,17 @@ describe('compaction split and prune', () => {
   });
 });
 
-describe('auto-compaction is a single summarize-and-restart at 90% (Codex-style)', () => {
-  it('summarizes a turn sitting at 90%, with no incremental clearing in between', async () => {
+describe('auto-compaction is a single summarize-and-restart at 92%', () => {
+  it('summarizes a turn sitting at 92%, with no incremental clearing in between', async () => {
     prompts.length = 0;
     script.push('text');
     // A large user turn holds the context at ~90% of the limit; nothing is cleared step by step.
     const msgs: ModelMessage[] = [{ role: 'user', content: 'x'.repeat(400_000) }];
     const probe = agent(1_000_000);
     probe.replaceHistory(msgs);
-    const a = agent(Math.ceil(probe.contextTokens / 0.9)); // the history sits at 90% of this limit
+    const a = agent(Math.floor(probe.contextTokens / 0.92)); // the history sits at or past the 92% trigger
     a.replaceHistory(msgs);
-    expect(a.contextTokens).toBeGreaterThanOrEqual(a.contextLimit * 0.9);
+    expect(a.contextTokens).toBeGreaterThanOrEqual(a.contextLimit * 0.92);
     expect(a.contextTokens).toBeLessThan(a.contextLimit); // not at the cap: the gate, not the ceiling, fires
     const events: AgentEvent[] = [];
     for await (const ev of a.run('go')) events.push(ev);
