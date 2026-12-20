@@ -125,7 +125,7 @@ export async function buildSystemPrompt(cwd: string, modelId: string, skills: Sk
   const skillBlock = skills.length ? `\n\n${skillsSection(skills)}` : '';
   // The orchestrator role comes right after the working rules, so nothing dilutes it before the model reads it.
   const agentsBlock = agents ? `\n\n${agentsSection(agents.parallel)}` : '';
-  const tail = `\n\n# Web search\nVia MCP: exa first; on failure, timeout or absence, retry with the parallel-search server. Try both before giving up.\n\n# Session memory\n/memo notes come back with every prompt; save lasting preferences when asked ("remember this", "메모리에 저장해줘"). Never store secrets there.`;
+  const tail = `\n\n# Web search\nVia MCP: exa (web_search_exa, web_fetch_exa) when it is connected, else parallel-search (web_search, web_fetch). If no search server is connected, say so rather than guessing.\n\n# Session memory\n/memo notes come back with every prompt; save lasting preferences when asked ("remember this", "메모리에 저장해줘"). Never store secrets there.`;
   // back to the built-in one so the session still works — the /system-prompt command points to the file.
   if (builtinPrompt === 'user') {
     try {

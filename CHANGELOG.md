@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.13 — 2026-12-08
+
+### Changed
+- **exa ships disabled by default.** parallel-search is the web-search server; exa stays built in — new installs
+  list it with `"enabled": false`, and `/mcp on exa` or `"enabled": true` in the config turns it on. One fewer
+  remote connection at every session start. An existing config with exa enabled keeps it enabled; `/mcp off exa`
+  turns it off there.
+
 ## 0.8.12 — 2026-12-08
 
 ### Fixed

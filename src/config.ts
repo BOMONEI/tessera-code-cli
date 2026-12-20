@@ -99,7 +99,8 @@ export type McpServerConfig = { type?: 'local' | 'remote'; enabled?: boolean } &
 
 /** MCP servers every install has (web search and a browser). Listed in config.json; "enabled": false there turns one off. */
 export const DEFAULT_MCP_SERVERS: Record<string, McpServerConfig> = {
-  exa: { type: 'remote', url: 'https://mcp.exa.ai/mcp', enabled: true },
+  // exa ships disabled by default (parallel-search is the web-search server); "enabled": true in the config turns it on.
+  exa: { type: 'remote', url: 'https://mcp.exa.ai/mcp', enabled: false },
   'parallel-search': { type: 'remote', url: 'https://search.parallel.ai/mcp', enabled: true },
   // A pinned version: "@latest" would re-resolve (and re-download) on every session start.
   playwright: { type: 'local', command: 'npx', args: ['-y', '@playwright/mcp@0.0.86'], enabled: true },

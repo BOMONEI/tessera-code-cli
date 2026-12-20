@@ -356,7 +356,7 @@ never overwritten; one without `"apiKey"` gets the entry added):
   "showThinking": true,
   "permissionMode": "default",
   "mcpServers": {
-    "exa": { "type": "remote", "url": "https://mcp.exa.ai/mcp", "enabled": true }
+    "exa": { "type": "remote", "url": "https://mcp.exa.ai/mcp", "enabled": false }
   }
 }
 ```
@@ -370,7 +370,7 @@ never overwritten; one without `"apiKey"` gets the entry added):
 | `showThinking` | `true` / `false` | show the thinking text live, then folded (`/think show\|hide`; `ctrl+o` always shows it) |
 | `fullscreen` | `true` (default) / `false` | full-screen TUI: click to expand one item, wheel to scroll, drag to copy. `false` prints the conversation into the terminal's scrollback instead (the terminal's own scrolling and selection; `ctrl+o` only) |
 | `permissionMode` | `default` (ask) / `acceptEdits` (alias `edit`) / `plan` (read-only) / `bypass` (ask only for destructive commands and protected paths) / `dangerous` (never ask) | startup mode; `shift+tab` and `/mode` change it here too, so the new mode applies to every project from then on |
-| `mcpServers` | name → `{ "command", "args", "env" }` or `{ "url", "headers" }` | the built-in `exa` and `parallel-search` web search servers and the `playwright` browser server are always there; `"enabled": false` turns one off |
+| `mcpServers` | name → `{ "command", "args", "env" }` or `{ "url", "headers" }` | the built-in `parallel-search` web-search server (on) and `playwright` browser server (on) are always there; `exa` is built in but disabled by default (`"enabled": true` turns it on); `"enabled": false` turns one off |
 
 `--model`, `--thinking`/`--no-thinking` and `--permission-mode` override these for one run (without saving).
 `default` asks before every edit, command and MCP call ("always allow" remembers an answer per project). `bypass`
@@ -405,12 +405,12 @@ All settings, in `~/.tessera-code/config.json` (global) and `.tessera/settings.j
 }
 ```
 
-Every install has three servers built in: **exa** (`https://mcp.exa.ai/mcp`, tools `web_search_exa` and
-`web_fetch_exa`) and **parallel-search** (tools `web_search` and `web_fetch`), both remote web search with no key
-needed, and **playwright** (`npx @playwright/mcp`, tools `browser_*`) to drive a real browser — navigate, click,
+Every install has three servers built in: **parallel-search** (tools `web_search` and `web_fetch`), remote web
+search with no key needed, and **playwright** (`npx @playwright/mcp`, tools `browser_*`) to drive a real browser — navigate, click,
 fill forms, take screenshots. They are written into `config.json` on first run (and added to an existing one that
 lacks them), and loaded even if the entries are deleted; set `"enabled": false` on one, globally or in a project's
-settings, to turn it off. Playwright's browser (Chromium, a few hundred MB) is checked at every start and
+settings, to turn it off. **exa** (`https://mcp.exa.ai/mcp`, tools `web_search_exa` and `web_fetch_exa`) is also
+written in, but **disabled by default** — `"enabled": true` (or `/mcp on exa`) turns it on. Playwright's browser (Chromium, a few hundred MB) is checked at every start and
 downloaded once in the background when it is missing — never again while it is installed. The first session's
 15-second connect window may still be missed; the server is there from the next one. Entries may use opencode's form (`"type": "remote" | "local"`, `"enabled"`).
 

@@ -31,17 +31,21 @@ describe('the retired `fallback` setting', () => {
   });
 });
 
-describe('built-in MCP servers (exa, parallel-search, playwright)', () => {
-  it('is written to a new config.json and always loaded', async () => {
+describe('built-in MCP servers (parallel-search, playwright)', () => {
+  it('is written to a new config.json and always loaded; exa ships disabled', async () => {
     await ensureGlobalDefaults();
-    expect(config().mcpServers.exa).toEqual({ type: 'remote', url: 'https://mcp.exa.ai/mcp', enabled: true });
-    expect((await loadConfig(project(), { trusted: false })).mcpServers.exa).toMatchObject({ url: 'https://mcp.exa.ai/mcp' });
+    expect(config().mcpServers).toMatchObject({
+      exa: { type: 'remote', url: 'https://mcp.exa.ai/mcp', enabled: false },
+      'parallel-search': { type: 'remote', url: 'https://search.parallel.ai/mcp', enabled: true },
+    });
+    expect((await loadConfig(project(), { trusted: false })).mcpServers.exa).toBeUndefined(); // disabled: listed, not loaded
+    expect((await loadConfig(project(), { trusted: false })).mcpServers['parallel-search']).toMatchObject({ url: 'https://search.parallel.ai/mcp' });
   });
 
-  it('is loaded even when the config does not list it, next to the user\'s own servers', async () => {
+  it('is loaded even when the config does not list it, next to the user\'s own servers (exa stays off until enabled)', async () => {
     writeFileSync(GLOBAL_CONFIG, JSON.stringify({ mcpServers: { mine: { command: 'my-mcp' } } }));
     const servers = (await loadConfig(project(), { trusted: false })).mcpServers;
-    expect(Object.keys(servers).sort()).toEqual(['exa', 'mine', 'parallel-search', 'playwright']);
+    expect(Object.keys(servers).sort()).toEqual(['mine', 'parallel-search', 'playwright']);
   });
 
   it('is added to an existing config.json without touching other servers or a customized exa', async () => {
@@ -53,7 +57,7 @@ describe('built-in MCP servers (exa, parallel-search, playwright)', () => {
     expect(config().mcpServers.exa).toEqual({ url: 'https://mcp.exa.ai/mcp?exaApiKey=x' });
   });
 
-  it('can be turned off with "enabled": false (globally or per project)', async () => {
+  it("can be turned off with 'enabled': false (globally or per project)", async () => {
     writeFileSync(GLOBAL_CONFIG, JSON.stringify({ mcpServers: { exa: { ...DEFAULT_MCP_SERVERS.exa, enabled: false } } }));
     expect((await loadConfig(project(), { trusted: false })).mcpServers.exa).toBeUndefined();
     rmSync(GLOBAL_CONFIG);
