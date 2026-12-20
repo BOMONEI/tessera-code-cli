@@ -263,23 +263,42 @@ export const xaiFlow: OAuthFlow = {
   },
 };
 
-/** Reads a claim from a JWT payload without verifying it (the token came straight from the issuer over TLS). */
-function jwtClaim(token: string | undefined, claim: string): string | undefined {
+const CHATGPT_ACCOUNT_CLAIM = 'https://api.openai.com/auth.chatgpt_account_id';
+
+function jwtPayload(token: string | undefined): Record<string, unknown> | undefined {
   if (!token) return undefined;
   try {
-    const payload = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as Record<string, unknown>;
-    const v = payload[claim];
-    return typeof v === 'string' ? v : undefined;
+    return JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as Record<string, unknown>;
   } catch {
     return undefined;
   }
 }
 
-const CHATGPT_ACCOUNT_CLAIM = 'https://api.openai.com/auth.chatgpt_account_id';
+function jwtClaim(token: string | undefined, claim: string): string | undefined {
+  const v = jwtPayload(token)?.[claim];
+  return typeof v === 'string' ? v : undefined;
+}
 
-/** The ChatGPT account id: the body, else a JWT claim in the id_token, else one in the access token. */
+/** The ChatGPT account id inside a token: a string claim, or nested in the newer "https://api.openai.com/auth"
+ *  object claim. Returns undefined when the token carries neither. */
+export function chatgptAccountFromToken(token: string | undefined): string | undefined {
+  const payload = jwtPayload(token);
+  if (!payload) return undefined;
+  const auth = payload['https://api.openai.com/auth'];
+  if (auth && typeof auth === 'object') {
+    const id = (auth as Record<string, unknown>).chatgpt_account_id;
+    if (typeof id === 'string' && id) return id;
+  }
+  for (const claim of [CHATGPT_ACCOUNT_CLAIM, 'account_id']) {
+    const v = payload[claim];
+    if (typeof v === 'string' && v) return v;
+  }
+  return undefined;
+}
+
+/** The ChatGPT account id: the body, else a claim in the id_token, else one in the access token. */
 function chatgptAccountId(j: { account_id?: string; id_token?: string; access_token?: string }): string | undefined {
-  return j.account_id ?? jwtClaim(j.id_token, CHATGPT_ACCOUNT_CLAIM) ?? jwtClaim(j.id_token, 'account_id') ?? jwtClaim(j.access_token, CHATGPT_ACCOUNT_CLAIM) ?? jwtClaim(j.access_token, 'account_id');
+  return j.account_id ?? chatgptAccountFromToken(j.id_token) ?? chatgptAccountFromToken(j.access_token);
 }
 
 const OPENAI_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'; // Codex CLI's public client (openai/codex)

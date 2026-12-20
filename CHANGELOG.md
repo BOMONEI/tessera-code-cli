@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.12 — 2026-12-08
+
+### Fixed
+- **OpenAI (ChatGPT/Codex) subscription sign-ins work again.** OpenAI's tokens now carry the account id inside the
+  nested `https://api.openai.com/auth` object claim instead of the flat `…auth.chatgpt_account_id` one — tessera
+  read only the flat form, so the account id never reached the config, and every call to the Codex backend failed
+  with 401: signed in, but no model worked. The parser reads the nested claim first now, and the model client
+  re-derives the id from a token saved before this change, so no re-login is needed.
+
 ## 0.8.11 — 2026-12-08
 
 ### Changed

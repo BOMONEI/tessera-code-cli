@@ -7,6 +7,7 @@ import { isAllowedModel, isThinkingOnly, isThinkingOnlyError, markThinkingOnly, 
 import type { LanguageModelV4, LanguageModelV4CallOptions } from '@ai-sdk/provider';
 import { providerDef, providerKey, providerSettings, splitModelId } from './registry.js';
 import { apiFetch } from './net.js';
+import { chatgptAccountFromToken } from '../oauth.js';
 
 export interface ProviderOptions {
   apiKey: string;
@@ -53,6 +54,9 @@ function otherProviderModel(info: ModelInfo): LanguageModel {
     case 'openai':
       // A ChatGPT subscription token drives the Codex backend (its own host and headers), not api.openai.com.
       if (settings.oauth) {
+        // Newer OpenAI tokens carry the account id only inside the nested "https://api.openai.com/auth" claim;
+        // tokens saved before that support (accountId absent in config) are re-derived here, no re-login needed.
+        const accountId = settings.oauth.accountId ?? chatgptAccountFromToken(settings.oauth.accessToken);
         return createOpenAI({
           baseURL: 'https://chatgpt.com/backend-api/codex',
           apiKey: key,
@@ -60,7 +64,7 @@ function otherProviderModel(info: ModelInfo): LanguageModel {
             ...headers,
             originator: 'tessera-code',
             'openai-beta': 'responses=experimental',
-            ...(settings.oauth.accountId ? { 'chatgpt-account-id': settings.oauth.accountId } : {}),
+            ...(accountId ? { 'chatgpt-account-id': accountId } : {}),
           },
           fetch: (input, init) => apiFetch(input, { ...init, body: codexRequestBody(typeof init?.body === 'string' ? init.body : undefined) }),
         }).responses(model);

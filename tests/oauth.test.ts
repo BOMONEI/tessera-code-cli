@@ -217,3 +217,23 @@ describe('OpenAI ChatGPT account id and models', () => {
     expect(await fetchCodexModels({ accessToken: 't', expiresAt: 0 }, fetchFn)).toBeUndefined();
   });
 });
+
+describe('chatgptAccountFromToken (nested auth claim)', () => {
+  const jwt = (payload: object) => {
+    const b = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    return `h.${b}.s`;
+  };
+
+  it('reads the account id from inside the newer nested auth claim', async () => {
+    const { chatgptAccountFromToken } = await import('../src/oauth.js');
+    const t = jwt({ 'https://api.openai.com/auth': { chatgpt_account_id: 'acc-nested' }, exp: 9e12 });
+    expect(chatgptAccountFromToken(t)).toBe('acc-nested');
+  });
+
+  it('still reads the flat claims, and says none when both are absent', async () => {
+    const { chatgptAccountFromToken } = await import('../src/oauth.js');
+    expect(chatgptAccountFromToken(jwt({ 'https://api.openai.com/auth.chatgpt_account_id': 'acc-flat' }))).toBe('acc-flat');
+    expect(chatgptAccountFromToken(jwt({ exp: 1 }))).toBeUndefined();
+    expect(chatgptAccountFromToken('not-a-jwt')).toBeUndefined();
+  });
+});
