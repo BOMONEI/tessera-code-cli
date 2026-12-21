@@ -52,7 +52,9 @@ type Record =
   | { type: 'turn-summary'; index: number; text: string; at: string }
   /** A per-session memory note the user saved with /memo. */
   | { type: 'memo'; text: string; at: string }
-  | { type: 'memo-remove'; index: number };
+  | { type: 'memo-remove'; index: number }
+  /** The exact system prompt this session runs with (prompt caches key on its bytes). */
+  | { type: 'system'; text: string };
 
 export interface SessionSummary {
   id: string;
@@ -67,6 +69,8 @@ export interface LoadedSession {
   messages: ModelMessage[];
   title?: string;
   state?: SessionState;
+  /** The system prompt recorded for this session, when one was saved (a resumed session reuses it verbatim). */
+  system?: string;
   checkpoints: Checkpoint[];
   /** Finished turns' timing lines (⏱ …), anchored to the history length after each turn. */
   summaries: Array<{ index: number; text: string }>;
@@ -139,6 +143,9 @@ export function parseSession(raw: string): LoadedSession {
         out.state = state;
         break;
       }
+      case 'system':
+        out.system = rec.text; // the last one wins: a rebuilt prompt (model switch, reload) replaces the old
+        break;
       case 'checkpoint': {
         const { type: _, ...cp } = rec;
         out.checkpoints.push(cp);
@@ -172,6 +179,7 @@ export class SessionStore {
   private savedCount = 0;
   private savedGeneration = 0;
   private savedState = '';
+  private savedSystem: string | undefined = undefined;
   private checkedTail = false;
 
   constructor(
@@ -229,6 +237,17 @@ export class SessionStore {
     if (json === this.savedState) return;
     this.savedState = json;
     await this.append({ type: 'state', ...state });
+  }
+
+  /**
+   * Remembers the exact system prompt the session runs with, so a resumed session sends the same prefix bytes —
+   * a local server's prompt cache (and a cloud provider's) matches on them, and a rebuilt prompt (git status,
+   * the file list) would invalidate every turn after a restart. A rebuilt prompt replaces the record.
+   */
+  async saveSystem(text: string): Promise<void> {
+    if (this.savedSystem === text) return;
+    this.savedSystem = text;
+    await this.append({ type: 'system', text });
   }
 
   async setTitle(title: string): Promise<void> {
@@ -309,6 +328,7 @@ export class SessionStore {
   async load(): Promise<LoadedSession> {
     const loaded = existsSync(this.path) ? parseSession(await readFile(this.path, 'utf8')) : { messages: [], checkpoints: [], summaries: [], memos: [] };
     if (loaded.state) this.savedState = JSON.stringify(loaded.state);
+    this.savedSystem = loaded.system;
     this.summaries = loaded.summaries;
     this.memos = loaded.memos;
     loaded.messages = await this.rehydrate(loaded.messages);

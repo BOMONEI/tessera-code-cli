@@ -29,6 +29,18 @@ OpenAI-compatible endpoint), and what you can turn yourself.
 - **`"titles": false`** in `~/.tessera-code/config.json` skips the title generation call on every provider.
 - **`/system-prompt off`** sends only the environment data (a few hundred bytes) — the most drastic prefill cut,
   at the cost of the working rules.
+- **Keep the model loaded between sessions** (Ollama: `OLLAMA_KEEP_ALIVE=-1` in the environment, or
+  `"keep_alive": -1` in `~/.ollama/config.json`). The default unloads the model 5 minutes after the last
+  request — together with its prompt cache, so re-entering a session re-reads the whole history and pays the
+  model load again. llama.cpp's server keeps its slot cache for longer on its own.
+
+## Resuming a session and the prompt cache
+
+A prompt cache matches on exact prefix bytes. tessera records the system prompt a session was built with in
+its session file and a resume sends that recorded prompt back verbatim — even though a fresh build would
+differ (git status changed, files moved). The history is byte-identical too, so if the server still holds the
+cache, a resumed session's first request only prefills the new turn. `/mcp reload`, a model switch or
+`/system-prompt` rebuild the prompt and record the new one (that turn's cache is gone either way).
 
 ## Connecting a local server
 

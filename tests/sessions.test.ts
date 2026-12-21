@@ -92,6 +92,27 @@ describe('session store', () => {
     expect(existsSync(join(store.blobDir, dropped))).toBe(false); // no record references it any more
   });
 
+  it('records the system prompt once, and a resume loads it back (prompt caches key on its bytes)', async () => {
+    const { store } = project();
+    await store.saveSystem('PROMPT-A');
+    await store.saveSystem('PROMPT-A'); // unchanged: not appended again
+    const lines = readFileSync(store.path, 'utf8').trim().split('\n').filter(Boolean);
+    expect(lines.filter((l) => l.includes('"type":"system"'))).toHaveLength(1);
+    const loaded = await store.load();
+    expect(loaded.system).toBe('PROMPT-A');
+    // A rebuilt prompt replaces the record; a load adopts it so the next save dedups against it.
+    await store.saveSystem('PROMPT-B');
+    const reopened = new SessionStore(store.cwd, store.sessionId);
+    const again = await reopened.load();
+    expect(again.system).toBe('PROMPT-B');
+    await reopened.saveSystem('PROMPT-B');
+    const finalLines = readFileSync(store.path, 'utf8').trim().split('\n').filter(Boolean);
+    expect(finalLines.filter((l) => l.includes('"type":"system"'))).toHaveLength(2);
+    // It survives a history reset (compaction, /clear) like title and state do.
+    await reopened.sync({ messages: [user('after clear')], generation: 1 });
+    expect((await reopened.load()).system).toBe('PROMPT-B');
+  });
+
   it('collects image blobs of a replaced history, and keeps ones the new history still carries', async () => {
     const { store } = project();
     const withImage = (): ModelMessage => ({ role: 'user', content: [{ type: 'image', image: 'A'.repeat(2048) }] }) as unknown as ModelMessage;

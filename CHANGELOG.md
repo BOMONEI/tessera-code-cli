@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.19 — 2026-12-21
+
+### Fixed
+- **Resuming a session no longer re-reads the whole history on models with a prompt cache.** The system prompt
+  was rebuilt on every start — and it contains data that changes between runs (git status, the project file
+  list), so the resumed session's first request differed from the saved one a few bytes in and the server's
+  prompt cache missed, re-prefilling every earlier turn. The prompt a session was built with is recorded in
+  its session file now, and a resume sends it back verbatim; the cache then survives a restart. A model switch
+  (state restore or a forced `-m`) or a prompt rebuild (`/mcp reload`, `/system-prompt`, `/agents`) records its
+  own prompt instead — that turn's cache was gone regardless.
+
+### Changed
+- **docs/local-models.md** says how to keep the model loaded between sessions (Ollama unloads it, prompt cache
+  and all, 5 minutes after the last request by default — `OLLAMA_KEEP_ALIVE=-1` keeps it), and explains the
+  resume/cache interaction above.
+
 ## 0.8.18 — 2026-12-21
 
 ### Changed

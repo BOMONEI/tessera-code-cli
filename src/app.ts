@@ -314,7 +314,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     model,
     apiKey: auth.key,
     sessionId,
-    system: await systemPrompt(model.id),
+    system: await systemPrompt(model.id), // a resume replaces this with the session's recorded prompt (adoptSession)
     tools: base,
     // Set below, once the task tool exists: lets a polling-only step end the turn instead of waiting.
     backgroundPending: () => backgroundPendingCount(),
@@ -364,6 +364,14 @@ export async function createApp(opts: AppOptions): Promise<App> {
     },
     afterTurn: hooks.configured ? async () => void (await hooks.run('Stop', {})) : undefined,
   });
+  /** Changes the agent's system prompt and records it with the session: a resume then sends the exact same
+   *  prefix bytes, which is what a prompt cache (local or cloud) matches on. */
+  const setSystem = (text: string): void => {
+    agent.system = text;
+    void store.saveSystem(text).catch(() => {}); // a missed record only costs a cache hit, not correctness
+  };
+  // A new session records its freshly built prompt now (a resume adopts the one its file holds instead).
+  if (!resumeId) setSystem(agent.system);
   // read shows images and rendered documents (slides, PDF pages) to the model through the agent.
   ctx.showImages = (label, images) => agent.attachImages(label, images);
   ctx.canSeeImages = () => agent.model.images === true;
@@ -455,11 +463,11 @@ export async function createApp(opts: AppOptions): Promise<App> {
       throw new MissingProviderKeyError(`No API key for ${providerDef(next.provider)!.name}: /auth ${next.provider} <key> first.`);
     }
     agent.model = next;
-    agent.system = await systemPrompt(agent.model.id);
+    setSystem(await systemPrompt(agent.model.id));
   };
 
   /** Moves the app onto `next`, with its history; `state` restores per-session settings. */
-  const adoptSession = async (next: SessionStore, loaded: { messages: import('ai').ModelMessage[]; title?: string; state?: SessionState; checkpoints: Checkpoint[] }, keep: { model?: boolean; thinking?: boolean; mode?: boolean } = {}) => {
+  const adoptSession = async (next: SessionStore, loaded: { messages: import('ai').ModelMessage[]; title?: string; state?: SessionState; system?: string; checkpoints: Checkpoint[] }, keep: { model?: boolean; thinking?: boolean; mode?: boolean } = {}) => {
     store = next;
     pendingShell.length = 0; // "!cmd" output belongs to the session it was run in
     pendingReports.length = 0; // the reports belong to the session they were run in
@@ -476,8 +484,12 @@ export async function createApp(opts: AppOptions): Promise<App> {
     ctx.readFiles.clear();
     title = loaded.title;
     const st = loaded.state;
+    // Whether the agent's prompt ends up rebuilt: a model switch (state restore, or a forced -m that differs from
+    // the session's) rebuilds it, and that rebuild is what the session should keep — the recorded prompt names the old model.
+    const stateModelUsable = !!st && catalog.some((m) => m.id === st.model) && isAllowedModel(findModel(catalog, st.model));
+    const modelSwitched = !!st && st.model !== agent.model.id && (keep.model || stateModelUsable);
     if (st) {
-      if (!keep.model && st.model !== agent.model.id && catalog.some((m) => m.id === st.model) && isAllowedModel(findModel(catalog, st.model))) await setModel(st.model).catch(() => {});
+      if (!keep.model && stateModelUsable && st.model !== agent.model.id) await setModel(st.model).catch(() => {});
       if (!keep.thinking) {
         agent.thinking = st.thinking;
         if (THINKING_LEVELS.includes(st.thinkingLevel as ThinkingLevel)) agent.thinkingLevel = st.thinkingLevel as ThinkingLevel;
@@ -487,6 +499,11 @@ export async function createApp(opts: AppOptions): Promise<App> {
       // never grants more than the user chose). acceptEdits/bypass come from the config or are chosen each run.
       if (!keep.mode && st.mode === 'plan') permissions.mode = st.mode;
     }
+    // Reuse the system prompt this session was recorded with: a resume must send the same prefix bytes, or every
+    // prompt cache (a local server's, a cloud provider's) misses after a restart. A forced model (-m) or a
+    // state-restoring model switch rebuilt it instead, and that rebuild is what the session keeps from now on.
+    if (loaded.system && !modelSwitched) agent.system = loaded.system;
+    else setSystem(agent.system);
   };
 
   const switchSession = async (id: string, keep?: { model?: boolean; thinking?: boolean; mode?: boolean }) => {
@@ -515,7 +532,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       return auth.source;
     },
     async reloadInstructions() {
-      agent.system = await systemPrompt(agent.model.id);
+      setSystem(await systemPrompt(agent.model.id));
     },
     isBusy: () => running,
     agentsMode: () => (config.multiAgent ? 'multi' : config.subagents ? 'subagents' : 'single'),
@@ -523,7 +540,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       config.subagents = mode !== 'single';
       config.multiAgent = mode === 'multi';
       rebuildTools();
-      agent.system = await systemPrompt(agent.model.id);
+      setSystem(await systemPrompt(agent.model.id));
       await saveGlobalSetting('subagents', config.subagents);
       await saveGlobalSetting('multiAgent', config.multiAgent);
     },
