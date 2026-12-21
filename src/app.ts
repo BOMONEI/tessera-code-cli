@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { ToolSet } from 'ai';
 import { HOME_DIR, THINKING_LEVELS, addProjectAllowRule, loadConfig, projectTrust, resolveApiKey, saveGlobalSetting, trustProject, type Config, type ThinkingLevel } from './config.js';
 import { loadCatalog, findModel, isAllowedModel, isZdr, modelIsZdr, type ModelInfo } from './providers/catalog.js';
-import { providerDef, providerKey, setProviderSettings, unknownProviderWarnings } from './providers/registry.js';
+import { isLocalModel, providerDef, providerKey, setProviderSettings, unknownProviderWarnings } from './providers/registry.js';
 import { PermissionManager, type PermissionMode, type PromptFn } from './permissions.js';
 import { Agent } from './agent/agent.js';
 import { MissingProviderKeyError, NonZdrModelError } from './providers/index.js';
@@ -651,8 +651,12 @@ export async function createApp(opts: AppOptions): Promise<App> {
         const target = store;
         // Fall back to the prompt's first words when the model gives nothing usable.
         const fallback = prompt.replace(/\s+/g, ' ').trim().slice(0, 50);
-        void generateTitle({ model: agent.model, apiKey: agent.apiKey, sessionId: agent.sessionId, prompt })
-          .catch(() => undefined)
+        // A local model gets no naming request at all: an extra cycle on a small local model is not worth a
+        // nicer title, and "titles": false turns it off everywhere (the fallback names the session instead).
+        const nameLocally = !isLocalModel(agent.model.id) && config.titles !== false;
+        void (nameLocally
+          ? generateTitle({ model: agent.model, apiKey: agent.apiKey, sessionId: agent.sessionId, prompt }).catch(() => undefined)
+          : Promise.resolve(undefined as string | undefined))
           .then(async (generated) => {
             const t = generated ?? fallback;
             if (!t || store !== target || title) return;

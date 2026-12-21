@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.18 — 2026-12-21
+
+### Changed
+- **Local models get fewer needless requests and effort values they actually accept.**
+  - Session titles on a local model are no longer a model call: the session is named from the prompt's first
+    words (cloud models still get a generated title). A global `"titles": false` skips the call everywhere.
+  - Reasoning effort is snapped to the model's own menu: Qwen4 accepts exactly xhigh/high/low/off, so tessera's
+    `medium` goes out as `high` and off as `off` instead of a 400. Models without a known menu are untouched.
+- **A guide for running local models** (`docs/local-models.md`): the prefill cuts built in, what to set
+  yourself (`contextLimit`, thinking level, titles), how to connect Ollama / LM Studio / any endpoint, and the
+  streaming-trouble proxy for servers that drop deltas.
+- **The prompt-cache invariants are locked by tests** (`tests/prefix-stability.test.ts`): the system prompt is
+  byte-identical across builds in a session and the history stays append-only while the context fits — the two
+  things a local server's prompt cache depends on, which a refactor could quietly break.
+
 ## 0.8.17 — 2026-12-20
 
 ### Fixed

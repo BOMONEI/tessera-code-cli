@@ -82,6 +82,11 @@ export function splitModelId(id: string): { provider: string; model: string } {
   return { provider: OPENCODE_GO, model: id };
 }
 
+/** Whether a model id belongs to a provider running on this machine (ollama, lmstudio, or a custom endpoint). */
+export function isLocalModel(id: string): boolean {
+  return providerDef(splitModelId(id).provider)?.local ?? false;
+}
+
 export interface ProviderSettings {
   apiKey?: string;
   /** Overrides the provider's API address (a proxy, a self-hosted gateway, another port for a local server). */

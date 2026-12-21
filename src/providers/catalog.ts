@@ -255,3 +255,31 @@ export function isThinkingOnlyError(e: unknown): boolean {
   const text = [(e as { message?: string })?.message, (e as { responseBody?: string })?.responseBody].filter(Boolean).join(' ');
   return /thinking-only|disabling thinking|reasoning_effort\s*=?\s*'?none'?[^.]*not supported/i.test(text);
 }
+
+/**
+ * Models whose reasoning effort accepts a fixed menu of values. tessera's levels (low/medium/high) and "none" must
+ * be snapped onto it: the default "medium" is not on Qwen4's menu, and an off-menu value is a 400.
+ */
+const EFFORT_MENUS: Array<{ match: RegExp; levels: string[] }> = [
+  // Qwen4 documents exactly xhigh / high / low / off.
+  { match: /(^|\/)qwen4/i, levels: ['xhigh', 'high', 'low', 'off'] },
+];
+
+/** A level's cost rank, for picking the nearest allowed one ("none" ranks just under "off"). */
+const EFFORT_ORDER = ['off', 'low', 'medium', 'high', 'xhigh'];
+const effortRank = (l: string) => (l === 'none' ? -1 : EFFORT_ORDER.indexOf(l));
+
+/**
+ * Snaps a reasoning level onto the model's own menu: `medium` → `high` on Qwen4 (its menu starts at low), `none` →
+ * `off`, `low` stays. Ties pick the higher level (medium: low and high are equally near — thinking models are meant
+ * to think). A model without a known menu is returned unchanged, so this never changes behavior by surprise.
+ */
+export function snapEffort(id: string, level: string | undefined): string | undefined {
+  const menu = EFFORT_MENUS.find((m) => m.match.test(id))?.levels;
+  if (!menu || level === undefined || menu.includes(level)) return level;
+  if (level !== 'none' && !EFFORT_ORDER.includes(level)) return level; // an unknown level string: pass it through
+  const rank = effortRank(level);
+  let best = menu[0]!;
+  for (const candidate of menu) if (Math.abs(effortRank(candidate) - rank) < Math.abs(effortRank(best) - rank)) best = candidate;
+  return best;
+}

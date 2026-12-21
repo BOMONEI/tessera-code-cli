@@ -68,6 +68,8 @@ export interface Config {
   multiAgent: boolean;
   /** Add a repo map (signature names of the most-referenced source files) to the system prompt. */
   repoMap: boolean;
+  /** Generate session titles with a model call after the first turn; false names them from the prompt's first words. */
+  titles: boolean;
   /** Which system prompt: tessera's built-in ("on"), only the environment data ("off"), or the user's own file. */
   builtinPrompt: SystemPromptMode;
   /** Per-skill switches by name (as in /skills): "skills": { "epoly-dev": false } turns a skill off. */
@@ -125,6 +127,7 @@ const DEFAULTS: Config = {
   subagents: false,
   multiAgent: false,
   repoMap: true,
+  titles: true,
   builtinPrompt: 'on',
   skills: {},
   providers: {},
@@ -239,7 +242,7 @@ export async function loadConfig(cwd: string, opts: { trusted: boolean }): Promi
   for (const [name, on] of Object.entries(merged.skills)) {
     if (typeof on !== 'boolean') throw new Error(`Invalid "skills.${name}" in config: use true or false (got ${JSON.stringify(on)}).`);
   }
-  for (const k of ['subagents', 'multiAgent', 'fullscreen', 'repoMap'] as const) {
+  for (const k of ['subagents', 'multiAgent', 'fullscreen', 'repoMap', 'titles'] as const) {
     if (typeof merged[k] !== 'boolean') throw new Error(`Invalid "${k}" in config: use true or false (got ${JSON.stringify(merged[k])}).`);
   }
   if (typeof merged.showThinking !== 'boolean') throw new Error(`Invalid "showThinking" in config: use true or false (got ${JSON.stringify(merged.showThinking)}).`);

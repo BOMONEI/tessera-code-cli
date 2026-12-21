@@ -3,7 +3,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
 import { BASE_URL } from '../config.js';
-import { isAllowedModel, isThinkingOnly, isThinkingOnlyError, markThinkingOnly, type ModelInfo } from './catalog.js';
+import { isAllowedModel, isThinkingOnly, isThinkingOnlyError, markThinkingOnly, snapEffort, type ModelInfo } from './catalog.js';
 import type { LanguageModelV4, LanguageModelV4CallOptions } from '@ai-sdk/provider';
 import { providerDef, providerKey, providerSettings, splitModelId } from './registry.js';
 import { apiFetch } from './net.js';
@@ -115,12 +115,19 @@ export function createModel(info: ModelInfo, opts: ProviderOptions): LanguageMod
 
 /**
  * Callers turn reasoning off ("none") for compaction, titles and ctrl+t. A thinking-only model rejects that, so it
- * gets the lowest level instead; one not known yet is learned from its 400 and the call is retried once.
+ * gets the lowest level instead; one not known yet is learned from its 400 and the call is retried once. A model
+ * with a fixed effort menu (Qwen4) also gets its level snapped onto that menu first.
  */
 function keepReasoningOn(info: ModelInfo, model: LanguageModel): LanguageModel {
   if (!info.reasoning || typeof model === 'string') return model;
   const target = model as LanguageModelV4;
-  const adjust = (o: LanguageModelV4CallOptions): LanguageModelV4CallOptions => (o.reasoning === 'none' && isThinkingOnly(info.id) ? { ...o, reasoning: 'low' } : o);
+  const adjust = (o: LanguageModelV4CallOptions): LanguageModelV4CallOptions => {
+    let out = o;
+    const snapped = snapEffort(info.id, typeof out.reasoning === 'string' ? out.reasoning : undefined);
+    if (snapped !== undefined && snapped !== out.reasoning) out = { ...out, reasoning: snapped as typeof out.reasoning };
+    if (out.reasoning === 'none' && isThinkingOnly(info.id)) out = { ...out, reasoning: 'low' };
+    return out;
+  };
   const call = async <T>(fn: (o: LanguageModelV4CallOptions) => PromiseLike<T>, o: LanguageModelV4CallOptions): Promise<T> => {
     try {
       return await fn(adjust(o));
