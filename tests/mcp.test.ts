@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { connectMcp, ensurePlaywrightBrowser, localCommand } from '../src/mcp.js';
+import { closeClient, connectMcp, ensurePlaywrightBrowser, localCommand } from '../src/mcp.js';
 
 /** Whether any process matching `pattern` is still alive (pgrep -f; false when none is found). */
 function alive(pattern: string): boolean {
@@ -99,6 +99,17 @@ describe('MCP child processes are reaped (no orphan pileup)', () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(alive('tessera-mcp-hang-.*hang\\.cjs')).toBe(false);
   }, 25_000);
+});
+
+describe('closeClient', () => {
+  it('returns at once when the child is already gone, without the grace wait', async () => {
+    // A child that has exited and been reaped: kill(pid, 0) fails, so the 500ms grace window must be skipped.
+    const gone = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 50)']);
+    await new Promise((r) => gone.on('exit', r));
+    const started = Date.now();
+    await closeClient({ close: async () => {} } as never, gone.pid);
+    expect(Date.now() - started).toBeLessThan(400); // the grace window alone is 500ms
+  }, 10_000);
 });
 
 describe('local server config', () => {

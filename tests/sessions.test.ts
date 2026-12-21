@@ -76,6 +76,40 @@ describe('session store', () => {
     expect((await SessionStore.list(cwd)).map((s) => s.id).sort()).toEqual(['forked', store.sessionId].sort());
   });
 
+  it('collects blobs a rewind orphaned when the history is replaced', async () => {
+    const { store } = project();
+    const kept = await store.saveBlob(Buffer.from('kept snapshot'));
+    const dropped = await store.saveBlob(Buffer.from('dropped snapshot'));
+    await store.sync({ messages: [user('a')], generation: 0 });
+    await store.addCheckpoint({ turn: 1, index: 1, anchor: 'x', prompt: 'p', at: 'x', files: [{ path: '/f', blob: kept }] });
+    await store.addCheckpoint({ turn: 2, index: 1, anchor: 'y', prompt: 'q', at: 'x', files: [{ path: '/f', blob: dropped }] });
+    expect(existsSync(join(store.blobDir, kept))).toBe(true);
+    expect(existsSync(join(store.blobDir, dropped))).toBe(true);
+    // A rewind drops turn 2's checkpoint; the history sync that follows replaces the history.
+    await store.markRewind(2);
+    await store.sync({ messages: [user('a')], generation: 1 });
+    expect(existsSync(join(store.blobDir, kept))).toBe(true); // the kept checkpoint still references it
+    expect(existsSync(join(store.blobDir, dropped))).toBe(false); // no record references it any more
+  });
+
+  it('collects image blobs of a replaced history, and keeps ones the new history still carries', async () => {
+    const { store } = project();
+    const withImage = (): ModelMessage => ({ role: 'user', content: [{ type: 'image', image: 'A'.repeat(2048) }] }) as unknown as ModelMessage;
+    await store.sync({ messages: [withImage()], generation: 0 });
+    const ref = readFileSync(store.path, 'utf8').match(/tessera-blob:([0-9a-f]{32})/)?.[1];
+    expect(ref).toBeTruthy();
+    expect(existsSync(join(store.blobDir, ref!))).toBe(true);
+    // A compaction replaces the history: the image blob has no record behind it any more.
+    await store.sync({ messages: [user('summary')], generation: 1 });
+    expect(existsSync(join(store.blobDir, ref!))).toBe(false);
+    // The same image carried into the next history survives its own replacement.
+    await store.sync({ messages: [withImage()], generation: 2 });
+    const ref2 = readFileSync(store.path, 'utf8').match(/tessera-blob:([0-9a-f]{32})/)?.[1];
+    expect(ref2).toBe(ref); // content hash: the same image gets the same blob name
+    await store.sync({ messages: [user('x')], generation: 3 });
+    expect(existsSync(join(store.blobDir, ref2!))).toBe(false);
+  });
+
   it('stores turn summaries and drops them when the history is replaced', async () => {
     const { store } = project();
     await store.sync({ messages: [user('a'), assistant('b')], generation: 0 });

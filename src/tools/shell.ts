@@ -8,7 +8,7 @@ import { type ToolContext, truncate } from './context.js';
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 600_000;
 const MAX_BUFFER = 2_000_000;
-/** Background jobs kept around (oldest finished one is dropped past this): dev servers, watchers, long builds. */
+/** Background jobs kept around (oldest is dropped past this, killed if still running): dev servers, watchers, long builds. */
 const MAX_JOBS = 32;
 
 export interface ShellResult {
@@ -104,11 +104,19 @@ interface BackgroundJob {
 /** Background commands of this process (dev servers, long builds): start with bash, poll with bash_output. */
 const jobs = new Map<string, BackgroundJob>();
 
-/** Drops finished jobs past the cap, oldest first, so a long session cannot grow the map forever. */
+/**
+ * Drops jobs past the cap, oldest first: finished ones are forgotten outright; if everything left is still running,
+ * the oldest is killed so a long session cannot grow the map (or its processes) forever.
+ */
 function pruneJobs(): void {
   for (const [id, job] of jobs) {
     if (jobs.size <= MAX_JOBS) return;
     if (job.result) jobs.delete(id);
+  }
+  for (const [id, job] of jobs) {
+    if (jobs.size <= MAX_JOBS) return;
+    job.run.kill();
+    jobs.delete(id);
   }
 }
 
@@ -142,6 +150,7 @@ export function shellTools(ctx: ToolContext) {
           const run = startShell(command, ctx.cwd, timeout_ms ?? 0, abortSignal);
           const job: BackgroundJob = { id, command, run, startedAt: Date.now() };
           jobs.set(id, job);
+          pruneJobs(); // enforce the cap at start too, in case nothing ever finishes
           void run.done
             .then((r) => {
               job.result = r;
@@ -168,7 +177,7 @@ export function shellTools(ctx: ToolContext) {
       }),
       execute: async ({ id, offset = 0 }) => {
         const job = id ? jobs.get(id) : [...jobs.values()].at(-1);
-        if (!job) return id ? `No background command "${id}" (it may have been dropped after it finished).` : 'No background commands are running.';
+        if (!job) return id ? `No background command "${id}" (it may have been dropped: finished jobs and the oldest running ones are pruned past the cap).` : 'No background commands are running.';
         const full = job.run.output();
         if (offset > full.length) {
           return `[${job.id}] ${jobStatus(job)}\n\n(offset ${offset} is past the end: the output is ${full.length} characters — read from offset 0)`;

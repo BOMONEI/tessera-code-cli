@@ -27,7 +27,12 @@ const CONNECT_TIMEOUT_MS = 15_000;
 const EXIT_GRACE_MS = 500;
 
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
-  return Promise.race([p, new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms))]);
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms);
+  });
+  // Whichever side wins, the other is settled with nothing pending: no dangling timer keeps the event loop alive.
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer!));
 }
 
 /**
@@ -43,20 +48,26 @@ export async function closeClient(client: MCPClient, pid: number | undefined): P
     // The child may already be dead; the escalation below is what guarantees it.
   }
   if (pid === undefined) return;
+  // Most servers exit promptly on SIGTERM: skip the grace window entirely when the child is already gone.
+  if (!pidAlive(pid)) return;
   await new Promise((r) => setTimeout(r, EXIT_GRACE_MS)); // let a server that flushes state on SIGTERM finish
-  let alive = true;
-  try {
-    kill(pid, 0);
-  } catch {
-    alive = false;
-  }
-  if (!alive) return;
+  if (!pidAlive(pid)) return;
   try {
     kill(pid, 'SIGKILL');
   } catch {
     // Gone between the check and the kill — nothing left to do.
   }
   await new Promise((r) => setTimeout(r, 50)); // let the parent's exit event fire so no handle is left behind
+}
+
+/** True while a process with this pid still exists; `kill(pid, 0)` probes it without sending a signal. */
+function pidAlive(pid: number): boolean {
+  try {
+    kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The SDK transport keeps its child on a field it does not type; this reads the pid off it. */

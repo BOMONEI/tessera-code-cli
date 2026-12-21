@@ -20,26 +20,52 @@ export interface HookOutcome {
 }
 
 const DEFAULT_TIMEOUT_MS = 60_000;
+/** Cap on captured output: a chatty hook must not grow the heap without bound. The head is kept (it is what
+ *  becomes the model's context or the block reason) and the rest dropped, with a marker. */
+const MAX_HOOK_OUTPUT = 2_000_000;
+const TRUNCATED = '\n…[output truncated]…\n';
 
 function runHook(hook: HookConfig, payload: unknown, cwd: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise(async (resolve) => {
-    const { argv } = await shellPrefix();
-    const child = spawn(argv[0]!, [...argv.slice(1), hook.command], { cwd, env: { ...process.env, TESSERA_PROJECT_DIR: cwd }, detached: true });
+  return new Promise((resolve) => {
+    let child: ReturnType<typeof spawn> | undefined;
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => killTree(child), hook.timeout_ms ?? DEFAULT_TIMEOUT_MS); // the tree dies too, so grandchildren holding stdout cannot outlive it
-    child.stdout.on('data', (d) => (stdout += d));
-    child.stderr.on('data', (d) => (stderr += d));
-    child.on('error', (e) => {
-      clearTimeout(timer);
-      resolve({ code: 1, stdout, stderr: e.message });
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr });
-    });
-    child.stdin.on('error', () => {}); // hook may exit without reading stdin
-    child.stdin.end(JSON.stringify(payload));
+    let timer: NodeJS.Timeout | undefined;
+    let reaper: NodeJS.Timeout | undefined;
+    let finished = false;
+    const finish = (r: { code: number | null; stdout: string; stderr: string }) => {
+      if (finished) return;
+      finished = true;
+      if (timer) clearTimeout(timer);
+      if (reaper) clearTimeout(reaper);
+      resolve(r);
+    };
+    const kill = () => {
+      if (child) killTree(child); // the tree dies too, so grandchildren holding stdout cannot outlive it
+      // A detached grandchild holding the stdio pipes can keep 'close' from ever firing after the kill:
+      // resolve anyway instead of hanging the turn forever (as in tools/shell.ts).
+      reaper ??= setTimeout(() => finish({ code: null, stdout, stderr: `${stderr}[the hook did not exit after being killed]` }), 3000);
+    };
+    void shellPrefix()
+      .then(({ argv }) => {
+        child = spawn(argv[0]!, [...argv.slice(1), hook.command], { cwd, env: { ...process.env, TESSERA_PROJECT_DIR: cwd }, detached: true });
+        timer = setTimeout(kill, hook.timeout_ms ?? DEFAULT_TIMEOUT_MS);
+        child.stdout!.on('data', (d) => {
+          if (stdout.length > MAX_HOOK_OUTPUT) return;
+          stdout += d;
+          if (stdout.length > MAX_HOOK_OUTPUT) stdout = stdout.slice(0, MAX_HOOK_OUTPUT - TRUNCATED.length) + TRUNCATED;
+        });
+        child.stderr!.on('data', (d) => {
+          if (stderr.length > MAX_HOOK_OUTPUT) return;
+          stderr += d;
+          if (stderr.length > MAX_HOOK_OUTPUT) stderr = stderr.slice(0, MAX_HOOK_OUTPUT - TRUNCATED.length) + TRUNCATED;
+        });
+        child.on('error', (e) => finish({ code: 1, stdout, stderr: e.message }));
+        child.on('close', (code) => finish({ code, stdout, stderr }));
+        child.stdin!.on('error', () => {}); // hook may exit without reading stdin
+        child.stdin!.end(JSON.stringify(payload));
+      })
+      .catch((e) => finish({ code: 1, stdout: '', stderr: `hook shell failed: ${(e as Error).message}` })); // a rejecting shellPrefix must not hang the hook forever
   });
 }
 

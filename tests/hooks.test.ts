@@ -22,6 +22,18 @@ describe('HookRunner', () => {
     const h = new HookRunner({ Stop: [{ command: 'exit 1' }] }, cwd, 's');
     expect(await h.run('Stop', {})).toEqual({ context: undefined });
   });
+  it('kills a hook past its timeout instead of hanging the turn', async () => {
+    const h = new HookRunner({ Stop: [{ command: 'sleep 5', timeout_ms: 200 }] }, cwd, 's');
+    const t0 = Date.now();
+    expect(await h.run('Stop', {})).toEqual({ context: undefined });
+    expect(Date.now() - t0).toBeLessThan(4_000);
+  });
+  it('caps chatty hook output', async () => {
+    const h = new HookRunner({ UserPromptSubmit: [{ command: "node -e \"console.log('x'.repeat(3000000))\"" }] }, cwd, 's');
+    const r = await h.run('UserPromptSubmit', {});
+    expect(r.context!.length).toBeLessThanOrEqual(2_000_000 + 10);
+    expect(r.context!.length).toBeGreaterThan(1_000_000); // the cap keeps most of the head, not everything
+  }, 15_000);
 });
 
 describe('mcpToolName', () => {

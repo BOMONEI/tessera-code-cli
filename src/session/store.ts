@@ -213,6 +213,8 @@ export class SessionStore {
       this.summaries = []; // the history was replaced: earlier summaries no longer have a place
       this.savedCount = agent.messages.length;
       this.savedGeneration = agent.generation;
+      // The replaced history's image blobs and the checkpoints a rewind dropped are unreferenced now.
+      await this.gcBlobs();
       return;
     }
     const fresh = agent.messages.slice(this.savedCount);
@@ -270,6 +272,37 @@ export class SessionStore {
 
   readBlob(name: string): Promise<Buffer> {
     return readFile(join(this.blobDir, name));
+  }
+
+  /** Blob names the session still references: kept checkpoints' snapshots and the effective history's images. */
+  private referencedBlobs(loaded: LoadedSession): Set<string> {
+    const live = new Set<string>();
+    for (const c of loaded.checkpoints) for (const f of c.files) if (f.blob) live.add(f.blob);
+    for (const m of loaded.messages) {
+      if (!Array.isArray(m.content)) continue;
+      for (const p of m.content as Array<{ [key: string]: unknown }>) {
+        const ref = p.type === 'file' ? p.data : p.image;
+        if (typeof ref === 'string' && ref.startsWith(BLOB_REF)) live.add(ref.slice(BLOB_REF.length));
+      }
+    }
+    return live;
+  }
+
+  /**
+   * Deletes blobs no record references any more: snapshots of checkpoints a rewind dropped and images of a
+   * replaced history would otherwise accumulate for the whole life of the session. Best effort — cleanup must
+   * never fail the session, and what this pass misses the next one collects.
+   */
+  private async gcBlobs(): Promise<void> {
+    try {
+      const live = this.referencedBlobs(parseSession(await readFile(this.path, 'utf8')));
+      if (!existsSync(this.blobDir)) return;
+      for (const name of await readdir(this.blobDir)) {
+        if (!live.has(name)) await rm(join(this.blobDir, name), { force: true });
+      }
+    } catch {
+      // hygiene only: a session whose file cannot be read simply keeps its blobs
+    }
   }
 
   /** Reads the whole session. Call adopt() once the agent holds the loaded history. */

@@ -53,6 +53,9 @@ function symbolsOf(text: string, lang: keyof typeof SYNTAX): string[] {
   return [...found];
 }
 
+/** Identifier-like tokens, used to score cross-file references without compiling a regex per pair. */
+const IDENT = /[A-Za-z_$][\w$]*/g;
+
 const cache = new Map<string, { at: number; text: string }>();
 
 /**
@@ -73,29 +76,42 @@ export async function buildRepoMap(cwd: string): Promise<string> {
   const candidates = listed.files.filter((p) => LANG_OF_EXT[extname(p).toLowerCase()]).slice(0, MAX_FILES);
   if (!candidates.length) return '';
   const mapped: FileSymbols[] = [];
-  const mentions = new Map<string, number>(); // symbol name -> occurrences across all mapped files
-  const texts = new Map<string, string>();
   for (const path of candidates) {
     try {
       if ((await stat(join(cwd, path))).size > MAX_FILE_BYTES) continue;
       const text = (await readFile(join(cwd, path), 'utf8')).slice(0, MAX_FILE_BYTES);
       const symbols = symbolsOf(text, LANG_OF_EXT[extname(path).toLowerCase()]!);
       if (!symbols.length) continue;
-      texts.set(path, text);
       mapped.push({ path, symbols, score: 0 });
-      for (const s of symbols) mentions.set(s, (mentions.get(s) ?? 0) + 1);
     } catch {
       // unreadable since the listing: skip
     }
   }
-  // A file matters when its symbols are used elsewhere: count word-boundary occurrences in the other files' text.
+  // A file matters when its symbols are used elsewhere. Indexing every symbol once and counting the identifier
+  // tokens of the other files replaces a fresh regex per (file × symbol × other file) — millions of compiles on
+  // a large repo — with O(tokens) map lookups, and the scoring pass re-reads one file at a time so no file's
+  // contents stay in memory beyond that single file.
+  const owners = new Map<string, FileSymbols[]>();
   for (const f of mapped) {
-    for (const [path, text] of texts) {
-      if (path === f.path) continue;
-      for (const s of f.symbols) {
-        if (new RegExp(`\\b${s.replace(/[$]/g, '\\$')}\\b`).test(text)) f.score++;
+    for (const s of f.symbols) {
+      const definers = owners.get(s);
+      if (definers) definers.push(f);
+      else owners.set(s, [f]);
+    }
+  }
+  for (const f of mapped) {
+    let text: string;
+    try {
+      text = (await readFile(join(cwd, f.path), 'utf8')).slice(0, MAX_FILE_BYTES);
+    } catch {
+      continue; // unreadable on the scoring pass: it simply scores nothing
+    }
+    for (const word of new Set(text.match(IDENT))) {
+      const definers = owners.get(word);
+      if (!definers) continue;
+      for (const definer of definers) {
+        if (definer.path !== f.path) definer.score++;
       }
-      if (f.score > 2_000) break; // clearly important already; stop paying for the scan
     }
   }
   mapped.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));

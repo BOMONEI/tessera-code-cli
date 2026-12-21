@@ -2,20 +2,58 @@ import { glob as fsGlob, stat } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { tool } from 'ai';
 import { z } from 'zod';
+import { killTree } from '../shellpath.js';
 import { type ToolContext, resolvePath, displayPath, truncate } from './context.js';
 
 const IGNORED_DIR = /(^|\/)(node_modules|\.git|dist|\.next|build)(\/|$)/;
 const MAX_RESULTS = 200;
+/** Cap on captured output: a pathological pattern (e.g. grep -rnE '' on a huge tree) must not grow the heap without bound. */
+const MAX_BUFFER = 2_000_000;
+const TRUNCATED = '\n…[output truncated]…\n';
 
-function run(cmd: string, args: string[], cwd: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function run(cmd: string, args: string[], cwd: string, signal?: AbortSignal): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Interrupted.'));
+      return;
+    }
     const child = spawn(cmd, args, { cwd });
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', (d) => (stdout += d));
-    child.stderr.on('data', (d) => (stderr += d));
-    child.on('error', reject);
-    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    const full = { stdout: false, stderr: false };
+    const stop = () => killTree(child);
+    const aborted = () => {
+      stop();
+      reject(new Error('Interrupted.'));
+    };
+    signal?.addEventListener('abort', aborted, { once: true });
+    // Search results show only the first lines, so the head is kept and the rest dropped: once over the cap,
+    // later chunks are discarded instead of re-slicing a growing string.
+    child.stdout.on('data', (d) => {
+      if (full.stdout) return;
+      stdout += d;
+      if (stdout.length > MAX_BUFFER) {
+        stdout = stdout.slice(0, MAX_BUFFER - TRUNCATED.length) + TRUNCATED;
+        full.stdout = true;
+      }
+    });
+    child.stderr.on('data', (d) => {
+      if (full.stderr) return;
+      stderr += d;
+      if (stderr.length > MAX_BUFFER) {
+        stderr = stderr.slice(0, MAX_BUFFER - TRUNCATED.length) + TRUNCATED;
+        full.stderr = true;
+      }
+    });
+    child.on('error', (e) => {
+      signal?.removeEventListener('abort', aborted);
+      reject(e);
+    });
+    child.on('close', (code) => {
+      signal?.removeEventListener('abort', aborted);
+      if (signal?.aborted) reject(new Error('Interrupted.'));
+      else resolve({ code, stdout, stderr });
+    });
   });
 }
 
@@ -29,10 +67,12 @@ export function searchTools(ctx: ToolContext) {
         pattern: z.string(),
         path: z.string().optional().describe('Directory to search in; defaults to the working directory'),
       }),
-      execute: async ({ pattern, path }) => {
+      execute: async ({ pattern, path }, { abortSignal }) => {
+        if (abortSignal?.aborted) throw new Error('Interrupted.');
         const root = resolvePath(ctx, path ?? '.');
         const found: Array<{ p: string; m: number }> = [];
         for await (const entry of fsGlob(pattern, { cwd: root, exclude: (p: string) => IGNORED_DIR.test(p) })) {
+          if (abortSignal?.aborted) throw new Error('Interrupted.');
           const abs = resolvePath({ ...ctx, cwd: root }, entry);
           try {
             const s = await stat(abs);
@@ -60,7 +100,7 @@ export function searchTools(ctx: ToolContext) {
         ignore_case: z.boolean().optional(),
         files_only: z.boolean().optional().describe('Return only file paths that match'),
       }),
-      execute: async ({ pattern, path, glob, ignore_case, files_only }) => {
+      execute: async ({ pattern, path, glob, ignore_case, files_only }, { abortSignal }) => {
         const args = ['--line-number', '--no-heading', '--color=never', '--max-columns=300', '--max-count=50'];
         if (ignore_case) args.push('-i');
         if (files_only) args.push('-l');
@@ -68,13 +108,15 @@ export function searchTools(ctx: ToolContext) {
         args.push('--', pattern, resolvePath(ctx, path ?? '.'));
         let out: Awaited<ReturnType<typeof run>>;
         try {
-          out = await run('rg', args, ctx.cwd);
+          out = await run('rg', args, ctx.cwd, abortSignal);
         } catch (e) {
+          if (abortSignal?.aborted) throw e; // interrupted, not a missing ripgrep: no fallback
           // ripgrep not installed: fall back to grep -rn (on Windows grep usually does not exist either).
           const flags = [...(ignore_case ? ['-i'] : []), ...(files_only ? ['-l'] : []), ...(glob ? [`--include=${glob}`] : [])];
           try {
-            out = await run('grep', ['-rnE', ...flags, '--exclude-dir=node_modules', '--exclude-dir=.git', '-e', pattern, resolvePath(ctx, path ?? '.')], ctx.cwd);
-          } catch {
+            out = await run('grep', ['-rnE', ...flags, '--exclude-dir=node_modules', '--exclude-dir=.git', '-e', pattern, resolvePath(ctx, path ?? '.')], ctx.cwd, abortSignal);
+          } catch (e2) {
+            if (abortSignal?.aborted) throw e2;
             throw new Error(
               process.platform === 'win32'
                 ? 'Neither ripgrep (rg) nor grep is installed. Install ripgrep: winget install BurntSushi.ripgrep.MSVC'

@@ -122,6 +122,24 @@ describe('background bash', () => {
     }
   }, 20_000);
 
+  it('kills the oldest unfinished job when the background cap is exceeded', async () => {
+    const { run, cleanup } = setup();
+    try {
+      const ids: string[] = [];
+      for (let i = 0; i < 33; i++) {
+        const started = await run('bash', { command: `sleep 60`, run_in_background: true });
+        ids.push(/id (bash_\d+)/.exec(started)![1]!);
+      }
+      // The cap holds at 32: the oldest running job was killed and dropped to make room for the newest.
+      expect(await run('bash_output', { id: ids[0]! })).toMatch(/No background command/);
+      expect(await run('bash_output', { id: ids[32]! })).toMatch(/running/);
+      // Kill the survivors so no sleep outlives the test.
+      for (const id of ids.slice(1)) await run('bash_kill', { id });
+    } finally {
+      cleanup();
+    }
+  }, 60_000);
+
   it('says so when asked about an unknown id', async () => {
     const { run, cleanup } = setup();
     try {

@@ -345,20 +345,19 @@ export class RelayTransport implements Transport {
   events(session: string, onEvent: (seq: number, ev: RemoteEvent) => void, signal: AbortSignal): Promise<StreamEnd | void> {
     const id = `s${++this.nextId}`;
     return new Promise((resolve) => {
+      let onAbort: (() => void) | undefined;
       const done = (end: StreamEnd | void) => {
+        if (onAbort) signal.removeEventListener('abort', onAbort); // no listener left behind after a normal end
         this.subs.delete(id);
         resolve(end);
       };
       const sub: Subscription = { session, onEvent, done };
       this.subs.set(id, sub);
-      signal.addEventListener(
-        'abort',
-        () => {
-          if (this.channel) void this.channel.then((c) => this.sendSealed(c, { id, cancel: true })).catch(() => {});
-          done();
-        },
-        { once: true },
-      );
+      onAbort = () => {
+        if (this.channel) void this.channel.then((c) => this.sendSealed(c, { id, cancel: true })).catch(() => {});
+        done();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
       if (this.ready) {
         void this.subscribe(this.ready, id, sub);
         return;

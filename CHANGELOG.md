@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.8.16 — 2026-12-20
+
+### Changed
+- **The repo map is built without a regex per file pair.** Scoring used to compile a fresh `RegExp` for every
+  (file × symbol × other file) — millions on a large repo — and held every mapped file's text in memory at once
+  (up to ~200 MB at the 1000-file cap). It now indexes each symbol once into a name → defining-files map and
+  counts the other files' identifier tokens against it, re-reading one file at a time so no file's contents stay
+  in memory beyond that file. On this repository the map builds in milliseconds (66 ms measured).
+
+### Fixed
+- **Resource bounds closed on six fronts** (found and fixed after an external audit):
+  - Unreferenced image blobs are collected when a rewind or compaction replaces a session's history — they used
+    to sit on disk until the session was deleted, however far back the checkpoint that referenced them was.
+  - The grep and glob tools honor the interrupt now: the abort signal kills the rg/grep child process (ESC
+    stopped waiting for the result, but the subprocess ran on), and captured output is capped at 2 MB with a
+    truncation marker instead of growing with the match set.
+  - A hook that ignores SIGTERM no longer hangs the turn: after the timeout kill a 3-second reaper resolves it
+    anyway, a rejecting hook shell resolves with an error instead of hanging forever, and hook output is capped
+    at 2 MB. The promise is no longer written in the `new Promise(async …)` form that can strand a resolve.
+  - An MCP server that has already exited at close skips the 500 ms grace wait entirely, so closing n servers
+    no longer costs a fixed ~550 ms apiece.
+  - The background-job cap (32) now holds even when nothing ever finishes: past it, the oldest still-running
+    job is killed and dropped, instead of finished jobs being the only ones pruned (each job could hold up to
+    2 MB of output).
+  - The remote page's SSE transport removes its abort listener when the stream ends normally, so a long session
+    no longer leaves one listener behind per subscription.
+
 ## 0.8.15 — 2026-12-08
 
 ### Fixed
