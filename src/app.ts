@@ -378,8 +378,10 @@ export async function createApp(opts: AppOptions): Promise<App> {
     parallel,
     onProgress: (p) => app.onTaskProgress?.(p),
     onUsage: (u) => agent.absorbUsage(u),
-    // An uncollected report goes out with the next prompt (like a completion notification).
+    // An uncollected report goes out with the next prompt (like a completion notification). An interrupted
+    // subagent's note is the exception: the user stopped the work, so it neither rides the next prompt nor wakes a turn.
     onFinished: (t) => {
+      if (t.interrupted) return;
       pendingReports.push(
         `Subagent report (${t.type}, ${t.description}):\n\n${t.report}${t.errors.length ? `\n\n[subagent errors: ${t.errors.join('; ')}]` : ''}`,
       );
@@ -594,14 +596,14 @@ export async function createApp(opts: AppOptions): Promise<App> {
         // esc interrupts the background subagents too (option 1): they were decoupled from the turn's signal on
         // purpose (a soft cut-in keeps them), so an interrupt cancels them here and the note says how many.
         let stoppedSubagents: number | undefined;
-        signal?.addEventListener(
-          'abort',
-          () => {
-            const n = cancelSubagents();
-            if (n) stoppedSubagents = n;
-          },
-          { once: true },
-        );
+        const stopSubagents = () => {
+          const n = cancelSubagents();
+          if (n) stoppedSubagents = n;
+        };
+        // The interrupt can land before this point too (esc during the MCP wait above): an already-aborted signal
+        // never fires the listener again, so check it first.
+        if (signal?.aborted) stopSubagents();
+        else signal?.addEventListener('abort', stopSubagents, { once: true });
         for await (const ev of agent.run(prompt, signal, images)) {
           // A compaction before the turn replaces the history the checkpoint points to.
           if (ev.type === 'compacted' && !started) checkpoints.begin(prompt, agent.messages);

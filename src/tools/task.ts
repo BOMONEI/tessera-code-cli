@@ -52,6 +52,8 @@ export interface FinishedSubagent {
   report: string;
   errors: string[];
   toolCalls: number;
+  /** The run was cancelled by an interrupt (esc) or a session switch, not finished: the report must not wake a turn. */
+  interrupted?: boolean;
 }
 
 export interface TaskToolOptions {
@@ -201,10 +203,10 @@ export function taskTool(opts: TaskToolOptions) {
     );
 
   /** Hands a finished entry's report out once (the tasks tool or the next prompt), then forgets it. */
-  const deliver = (t: Entry) => {
+  const deliver = (t: Entry, interrupted = false) => {
     if (t.collected) return;
     t.collected = true;
-    opts.onFinished?.({ id: t.id, type: t.type, description: t.description, report: t.result ?? '(no report)', errors: t.errors, toolCalls: t.toolCalls });
+    opts.onFinished?.({ id: t.id, type: t.type, description: t.description, report: t.result ?? '(no report)', errors: t.errors, toolCalls: t.toolCalls, interrupted });
     background.delete(t.id);
   };
 
@@ -232,9 +234,10 @@ export function taskTool(opts: TaskToolOptions) {
           .then(() => deliver(t))
           .catch((e) => {
             t.state = 'done';
-            t.activity = /Interrupted/.test(errorMessage(e)) ? 'interrupted' : 'failed';
+            const interrupted = /Interrupted/.test(errorMessage(e));
+            t.activity = interrupted ? 'interrupted' : 'failed';
             t.result = t.result ?? `(the subagent ${t.activity}: ${errorMessage(e)})`;
-            deliver(t);
+            deliver(t, interrupted);
           });
         return `Background subagent started (${subagent_type}): ${description}. Collect its report with the tasks tool — anything uncollected also arrives with your next prompt.`;
       },

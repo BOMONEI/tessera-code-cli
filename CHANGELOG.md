@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.15 — 2026-12-08
+
+### Fixed
+- **Two gaps closed in the interrupt's subagent cancellation.** An interrupt landing while the turn still waits
+  for the MCP servers (up to 800 ms) never reached the abort listener — the signal was already aborted when it
+  was registered, and a listener added to an aborted signal does not fire, so the subagents kept running. The
+  listener check now runs first, synchronously. And a cancelled subagent's report still woke an auto-turn seconds
+  after the user pressed esc, resuming the work by itself: an interrupted subagent's note is now flagged and
+  skipped — it neither rides the next prompt nor wakes a turn (failed runs still deliver).
+
 ## 0.8.14 — 2026-12-08
 
 ### Fixed
