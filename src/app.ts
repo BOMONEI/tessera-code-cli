@@ -591,6 +591,17 @@ export async function createApp(opts: AppOptions): Promise<App> {
           yield { type: 'info', text: `MCP still connecting (${pending.join(', ')}): its tools come with the next prompt.` };
         }
         checkpoints.begin(prompt, agent.messages);
+        // esc interrupts the background subagents too (option 1): they were decoupled from the turn's signal on
+        // purpose (a soft cut-in keeps them), so an interrupt cancels them here and the note says how many.
+        let stoppedSubagents: number | undefined;
+        signal?.addEventListener(
+          'abort',
+          () => {
+            const n = cancelSubagents();
+            if (n) stoppedSubagents = n;
+          },
+          { once: true },
+        );
         for await (const ev of agent.run(prompt, signal, images)) {
           // A compaction before the turn replaces the history the checkpoint points to.
           if (ev.type === 'compacted' && !started) checkpoints.begin(prompt, agent.messages);
@@ -600,6 +611,9 @@ export async function createApp(opts: AppOptions): Promise<App> {
           if (ev.type === 'turn-finish') {
             // Timings cover the whole turn as the user saw it, including the MCP wait.
             out = { ...ev, elapsedMs: ev.elapsedMs + waited, firstOutputMs: ev.firstOutputMs === undefined ? undefined : ev.firstOutputMs + waited };
+            if (ev.finishReason === 'interrupted' && stoppedSubagents) {
+              out = { ...out, stopNote: `${stoppedSubagents} background subagent${stoppedSubagents > 1 ? 's' : ''} stopped with the interrupt` };
+            }
             // The timing line is remembered, so resuming the session shows it again.
             if (!ev.discarded) summary = out;
             // Compaction-quality sample (readsAfterCompaction) is logged for tuning the tail budget.

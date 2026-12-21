@@ -225,8 +225,8 @@ export function taskTool(opts: TaskToolOptions) {
       execute: async ({ description, prompt, subagent_type, wait }, { abortSignal, toolCallId }) => {
         const t: Entry = { id: toolCallId, type: subagent_type, description, prompt, state: 'queued', activity: 'starting', errors: [], toolCalls: 0, ctrl: new AbortController(), blocks: [] };
         if (wait) return runner(t, abortSignal);
-        // Background: the run keeps its own signal, so it outlives the turn (esc and cut-in do not kill it); it is
-        // cancelled when the session is replaced.
+        // Background: the run keeps its own signal, so a soft cut-in does not kill it; it is cancelled when the
+        // turn is interrupted (esc) or the session is replaced.
         background.set(t.id, t);
         runner(t, t.ctrl.signal)
           .then(() => deliver(t))
@@ -264,9 +264,15 @@ export function taskTool(opts: TaskToolOptions) {
     tail: (id: string) => background.get(id)?.blocks,
     /** How many background subagents are still queued or running (the agent ends its turn instead of polling them). */
     pendingCount: () => [...background.values()].filter((t) => t.state !== 'done').length,
-    /** Cancels every still-running background subagent (the session is being replaced). */
+    /** Cancels every still-running background subagent (turn interrupted or session replaced); returns how many. */
     cancelAll: () => {
-      for (const t of background.values()) if (t.state !== 'done') t.ctrl.abort();
+      let n = 0;
+      for (const t of background.values())
+        if (t.state !== 'done') {
+          t.ctrl.abort();
+          n++;
+        }
+      return n;
     },
   };
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.14 — 2026-12-08
+
+### Fixed
+- **Esc stops the background subagents too.** A background subagent's run is decoupled from the turn's signal on
+  purpose — a soft cut-in (ctrl+enter) keeps it working so its report still arrives — but the turn interrupt
+  (esc, ctrl+c, the REPL, a remote interrupt) never cancelled it either: the agent looked stopped while the
+  subagent kept spending tokens, and nothing said it was still running. The interrupt now cancels every queued or
+  running background subagent, and the interrupted turn's timing note says how many were stopped.
+
 ## 0.8.13 — 2026-12-08
 
 ### Changed
