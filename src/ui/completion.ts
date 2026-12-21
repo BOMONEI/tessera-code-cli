@@ -188,7 +188,7 @@ export async function fsPathCandidates(dir: string, prefix: string): Promise<str
     const ents = await readdir(dir, { withFileTypes: true });
     return ents
       .filter((e) => (e.name.startsWith('.') ? prefix.startsWith('.') : true) && e.name.startsWith(prefix))
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .sort((a, b) => a.name.localeCompare(b.name, 'en'))
       .slice(0, 30)
       .map((e) => (e.isDirectory() ? e.name + '/' : e.name));
   } catch {

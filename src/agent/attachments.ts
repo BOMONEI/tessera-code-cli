@@ -281,7 +281,7 @@ export function suggestFiles(cwd: string, query: string, limit = 8): string[] {
   return all
     .map((p) => ({ p, s: score(p) }))
     .filter((x) => x.s >= 0)
-    .sort((a, b) => a.s - b.s || a.p.length - b.p.length || a.p.localeCompare(b.p))
+    .sort((a, b) => a.s - b.s || a.p.length - b.p.length || a.p.localeCompare(b.p, 'en'))
     .slice(0, limit)
     .map((x) => x.p);
 }

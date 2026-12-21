@@ -88,7 +88,7 @@ export async function readSkillsIn(dir: string, source: SkillSource): Promise<Sk
       // unreadable skill: skip it rather than break startup
     }
   }
-  return skills.sort((a, b) => a.name.localeCompare(b.name));
+  return skills.sort((a, b) => a.name.localeCompare(b.name, 'en'));
 }
 
 /** All usable skills, one per name (see skillDirs for the order). */
@@ -97,7 +97,7 @@ export async function discoverSkills(roots: SkillRoots): Promise<Skill[]> {
   for (const { dir, source } of skillDirs(roots)) {
     for (const s of await readSkillsIn(dir, source)) if (!byName.has(s.name)) byName.set(s.name, s);
   }
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name, 'en'));
 }
 
 /** The project's own skills, for the trust prompt: names, descriptions and a hash of their SKILL.md files. */

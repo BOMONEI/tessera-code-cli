@@ -1282,12 +1282,16 @@ function skillCommand(skill: Skill): SlashCommand {
   };
 }
 
-/**
- * Built-ins, then markdown commands from ~/.tessera-code/commands and .tessera/commands (project wins), then skills
- * as /<name>. Built-ins are never shadowed; a command beats a skill of the same name.
- */
-export async function loadCommands(cwd: string, skills: Skill[] = []): Promise<SlashCommand[]> {
-  const byName = new Map(BUILTIN_COMMANDS.map((c) => [c.name, c]));
+/** The commands directories on disk, rescanned at most every COMMAND_SCAN_TTL_MS: the completion menu and
+ * runCommand call loadCommands often, and re-reading every .md each time is needless I/O. Only the file scan is
+ * cached (keyed by cwd); built-ins and skills are merged fresh on every call, so a /skills reload is never stale. */
+const commandScan = new Map<string, { at: number; cmds: SlashCommand[] }>();
+const COMMAND_SCAN_TTL_MS = 2000;
+
+async function scanCommandFiles(cwd: string): Promise<SlashCommand[]> {
+  const hit = commandScan.get(cwd);
+  if (hit && Date.now() - hit.at < COMMAND_SCAN_TTL_MS) return hit.cmds;
+  const byName = new Map<string, SlashCommand>();
   for (const dir of [join(HOME_DIR, 'commands'), join(cwd, '.tessera', 'commands')]) {
     if (!existsSync(dir)) continue;
     for (const f of await readdir(dir)) {
@@ -1297,6 +1301,18 @@ export async function loadCommands(cwd: string, skills: Skill[] = []): Promise<S
       byName.set(name, parseCommandFile(name, await readFile(join(dir, f), 'utf8')));
     }
   }
+  const cmds = [...byName.values()];
+  commandScan.set(cwd, { at: Date.now(), cmds });
+  return cmds;
+}
+
+/**
+ * Built-ins, then markdown commands from ~/.tessera-code/commands and .tessera/commands (project wins), then skills
+ * as /<name>. Built-ins are never shadowed; a command beats a skill of the same name.
+ */
+export async function loadCommands(cwd: string, skills: Skill[] = []): Promise<SlashCommand[]> {
+  const byName = new Map(BUILTIN_COMMANDS.map((c) => [c.name, c]));
+  for (const c of await scanCommandFiles(cwd)) byName.set(c.name, c);
   for (const skill of skills) if (!byName.has(skill.name)) byName.set(skill.name, skillCommand(skill));
   return [...byName.values()];
 }

@@ -1,5 +1,5 @@
 import stringWidth from 'string-width';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { Decision, PermissionRequest } from '../../permissions.js';
 import { colorDiff, toolPreview } from '../format.js';
@@ -406,15 +406,47 @@ export function Picker({
   saveHint?: boolean;
 }) {
   const [index, setIndex] = useState(0);
+  // Number keys pick by position, so more than nine options are reachable too. Digits buffer briefly so "12" is not
+  // read as "1" then "2"; a lone digit that cannot grow into a larger valid number picks at once.
+  const digits = useRef('');
+  const digitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pickByNumber = (buf: string) => {
+    const n = Number(buf);
+    if (n >= 1 && n <= options.length) onSelect(n - 1);
+  };
+  useEffect(() => () => clearTimeout(digitTimer.current), []);
   useInput((input, key) => {
-    if (key.escape || (key.ctrl && input === 'c')) onCancel();
-    else if (key.upArrow) setIndex((i) => (i + options.length - 1) % options.length);
+    if (key.escape || (key.ctrl && input === 'c')) {
+      clearTimeout(digitTimer.current);
+      onCancel();
+    } else if (key.upArrow) setIndex((i) => (i + options.length - 1) % options.length);
     else if (key.downArrow) setIndex((i) => (i + 1) % options.length);
     else if (key.pageUp) setIndex((i) => Math.max(0, i - height));
     else if (key.pageDown) setIndex((i) => Math.min(options.length - 1, i + height));
-    else if (key.return) onSelect(index);
-    else if (key.ctrl && input === 's') onSelect(index, true);
-    else if (/^[1-9]$/.test(input) && Number(input) <= options.length) onSelect(Number(input) - 1);
+    else if (key.return) {
+      clearTimeout(digitTimer.current);
+      onSelect(index);
+    } else if (key.ctrl && input === 's') {
+      clearTimeout(digitTimer.current);
+      onSelect(index, true);
+    } else if (/^[0-9]$/.test(input)) {
+      digits.current += input;
+      const buf = digits.current;
+      clearTimeout(digitTimer.current);
+      const couldGrow = options.some((_, k) => {
+        const s = String(k + 1);
+        return s.length > buf.length && s.startsWith(buf);
+      });
+      if (couldGrow)
+        digitTimer.current = setTimeout(() => {
+          pickByNumber(buf);
+          digits.current = '';
+        }, 300);
+      else {
+        pickByNumber(buf);
+        digits.current = '';
+      }
+    }
   });
   const start = Math.min(Math.max(0, index - Math.floor(height / 2)), Math.max(0, options.length - height));
   const shown = options.slice(start, start + height);

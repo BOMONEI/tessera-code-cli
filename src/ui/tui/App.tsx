@@ -346,6 +346,8 @@ export function TuiApp({
   }, [busySince]);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<{ req: PermissionRequest; resolve: (d: Decision) => void } | undefined>();
+  /** The waiting dialog's resolver: unmount must deny it, or the agent's turn hangs forever on a dead component. */
+  const pendingResolve = useRef<((d: Decision) => void) | undefined>(undefined);
   const [choice, setChoiceState] = useState<Choice | undefined>();
   /** A secret asked for in its own box (/auth): masked entry, then the command continues with the result. */
   const [keyPrompt, setKeyPrompt] = useState<{ title: string; run: (key: string) => Promise<CommandResult> } | undefined>();
@@ -579,7 +581,11 @@ export function TuiApp({
       }, 400);
     };
     agent.onCompactProgress = (p) => setStatus(p.phase === 'done' ? (turnRef.current ? 'Thinking' : undefined) : compactLabel(p));
-    bridge.ask = (req) => new Promise<Decision>((resolve) => setPending({ req, resolve }));
+    bridge.ask = (req) =>
+      new Promise<Decision>((resolve) => {
+        pendingResolve.current = resolve;
+        setPending({ req, resolve });
+      });
     bridge.onDiff = (path, diff) => pendingDiffs.current.push({ path, diff });
     refreshSpend();
     void gitBranch(core.ctx.cwd).then(setBranch);
@@ -610,6 +616,11 @@ export function TuiApp({
     return () => {
       clearTimeout(progressTimer);
       if (updateTimer) clearInterval(updateTimer);
+      // The agent may be waiting on a permission dialog from this view: deny it and detach the bridge, or the turn hangs.
+      pendingResolve.current?.('deny');
+      pendingResolve.current = undefined;
+      bridge.ask = undefined;
+      bridge.onDiff = undefined;
     };
   }, [bridge, core.ctx.cwd]);
 
@@ -903,6 +914,8 @@ export function TuiApp({
       setScroll({ follow: true, top: 0 }); // back to the newest output
       setSelection(undefined);
       if (busyRef.current) {
+        // The message goes into the interjection/queue expanded and the box is cleared, so its paste entries are done.
+        for (const m of raw.matchAll(/\[Pasted text #(\d+) \+\d+ lines\]/g)) pastesRef.current.delete(Number(m[1]));
         if (turnRef.current && !/^[/!]/.test(text) && !/\[Image #\d+\]/.test(text)) {
           // Typed while the agent works: steer the running turn (delivered after the current step).
           core.agent.interject(text);
@@ -963,8 +976,13 @@ export function TuiApp({
         }
       }
       // Images whose tags were deleted or never sent are dropped (each can be megabytes).
-      const referenced = new Set([...queueRef.current, input, restored].flatMap((q) => [...q.matchAll(/\[Image #(\d+)\]/g)].map((m) => Number(m[1]))));
+      const referenced = new Set([...queueRef.current, inputRef.current.input, restored].flatMap((q) => [...q.matchAll(/\[Image #(\d+)\]/g)].map((m) => Number(m[1]))));
       for (const n of imagesRef.current.keys()) if (!referenced.has(n)) imagesRef.current.delete(n);
+      // Pasted text goes the same way once its tags left the prompt, the queue, and the input box (a paste can be large).
+      const pastedRefs = new Set(
+        [...queueRef.current, inputRef.current.input, restored].flatMap((q) => [...q.matchAll(/\[Pasted text #(\d+) \+\d+ lines\]/g)].map((m) => Number(m[1]))),
+      );
+      for (const n of pastesRef.current.keys()) if (!pastedRefs.has(n)) pastesRef.current.delete(n);
       await drainRef.current();
     },
     [applyResult, core, push, runShell, runTurn, setInput],
@@ -1367,6 +1385,7 @@ export function TuiApp({
             req={pending.req}
             onDecide={(d) => {
               pending.resolve(d);
+              pendingResolve.current = undefined;
               setPending(undefined);
             }}
             onInterrupt={() => abortRef.current?.abort()}

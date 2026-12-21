@@ -114,7 +114,7 @@ export async function buildRepoMap(cwd: string): Promise<string> {
       }
     }
   }
-  mapped.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+  mapped.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path, 'en'));
   const lines: string[] = [];
   let budget = BUDGET_CHARS;
   for (const f of mapped) {

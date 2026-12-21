@@ -93,7 +93,7 @@ export function parseCatalog(json: unknown): ModelInfo[] {
       if (m.tool_call !== false) out.push(toModel(`${def.id}/${id}`, m, FORMAT_BY_PROTOCOL[def.protocol], def.id));
     }
   }
-  return out.sort((a, b) => a.id.localeCompare(b.id));
+  return out.sort((a, b) => a.id.localeCompare(b.id, 'en'));
 }
 
 /** Bumped when the cache's content changes; an older cache is fetched again (0.4.4: other providers' models). */
@@ -168,7 +168,7 @@ export function withConfiguredModels(catalog: ModelInfo[]): ModelInfo[] {
     if (own.output === undefined) m.output = Math.min(m.output, Math.floor(m.context / 4));
     byId.set(id, m);
   }
-  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id, 'en'));
 }
 
 export function findModel(catalog: ModelInfo[], id: string): ModelInfo {

@@ -283,7 +283,7 @@ export interface ExtractedText {
 
 /** Natural sort (Sheet2 before Sheet10), so per-sheet CSV files come back in spreadsheet order. */
 function bySheetName(a: string, b: string): number {
-  return a.replace(/(\d+)/g, (d) => d.padStart(10, '0')).localeCompare(b.replace(/(\d+)/g, (d) => d.padStart(10, '0')));
+  return a.replace(/(\d+)/g, (d) => d.padStart(10, '0')).localeCompare(b.replace(/(\d+)/g, (d) => d.padStart(10, '0')), 'en');
 }
 
 /**

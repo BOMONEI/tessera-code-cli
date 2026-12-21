@@ -24,7 +24,7 @@ export function compareVersions(a: string, b: string): number {
     const d = (x.base[i] ?? 0) - (y.base[i] ?? 0);
     if (d) return d;
   }
-  if (x.pre !== y.pre) return x.pre && y.pre ? x.pre.localeCompare(y.pre) : x.pre ? -1 : 1;
+  if (x.pre !== y.pre) return x.pre && y.pre ? x.pre.localeCompare(y.pre, 'en') : x.pre ? -1 : 1;
   return 0;
 }
 

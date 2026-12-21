@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.17 — 2026-12-20
+
+### Fixed
+- **Pasted text no longer sits in memory for the whole session.** Long pastes were kept in a map forever so the
+  `"[Pasted text #n]"` stand-in could be expanded — even after the prompt they belonged to was already sent,
+  queued and interjected prompts carry the expanded text. Entries are dropped as soon as their tag leaves the
+  prompt (a restored prompt that is waiting for a model switch keeps its entry), so a session of many big pastes
+  no longer accumulates them.
+- **The remote session cap cannot be raced open past.** The 8-session limit was checked before an awaited open:
+  two opens arriving together both saw room and both registered — nine sessions at once. The slot is reserved
+  synchronously before the first await now, so the count checked includes opens that are in flight.
+- **An unmount with a permission dialog pending cannot wedge the agent.** The waiting dialog's resolver is kept
+  on a ref and denied when the view is replaced (/rewind, /resume, /clear), and the bridge is detached — a
+  permission asked after that is denied at once by the existing guard, never awaited by a dead component.
+
+### Changed
+- **Command files are scanned at most every 2 seconds.** Running a command and opening its completion menu
+  re-read every markdown file under `~/.tessera-code/commands` and `.tessera/commands` each time; only the file
+  scan is cached now (built-ins and skills merge fresh, so a skill reload is never stale).
+- **Picker number keys reach past nine.** Options past the ninth are selectable by number now (1–99): digits
+  buffer for 300 ms so "12" is not read as "1" then "2", and a digit that cannot start a larger number
+  picks at once. Arrow keys, enter, esc and ctrl+s all work as before.
+- **Sorts are locale-independent.** The lists the terminal orders (models, skills, commands, file suggestions,
+  repo map, catalog) compared with the machine's locale before; all compare with `en` now, so the same version
+  sorts identically on every computer.
+
 ## 0.8.16 — 2026-12-20
 
 ### Changed

@@ -123,6 +123,8 @@ export async function serveStartRegistration(account: AccountState, fetchFn: typ
 export class Daemon implements Hub {
   private sessions = new Map<string, SessionController>();
   private opening = new Map<string, Promise<SessionState>>();
+  /** Opens reserved but not yet in `sessions`: `create` awaits, so the cap is checked against this too. */
+  private creating = 0;
 
   constructor(readonly roots: string[]) {}
 
@@ -151,22 +153,28 @@ export class Daemon implements Hub {
   }
 
   private async create(dir: string, resume?: string): Promise<SessionState> {
-    if (this.sessions.size >= MAX_SESSIONS) throw new Error(`${MAX_SESSIONS} sessions are open; close one first.`);
-    const { createApp } = await import('../app.js');
-    let controller: SessionController | undefined;
-    const app = await createApp({
-      cwd: dir,
-      resume,
-      prompt: (req) => (controller ? controller.ask(req) : Promise.resolve('deny')),
-      onDiff: (path, diff) => controller?.onDiff(path, diff),
-      // Nobody is at the computer to answer: project hooks and MCP servers run only if trusted there before.
-      confirmTrust: async () => false,
-    });
-    // "dangerous" (no prompts at all) is for someone watching the screen; remotely the guard stays on.
-    if (app.permissions.mode === 'dangerous') app.permissions.mode = 'bypass';
-    controller = new SessionController(app);
-    this.sessions.set(controller.id, controller);
-    return controller.state();
+    // Reserve the slot before the first await: opens arriving together must not all see room for the last one.
+    if (this.sessions.size + this.creating >= MAX_SESSIONS) throw new Error(`${MAX_SESSIONS} sessions are open; close one first.`);
+    this.creating++;
+    try {
+      const { createApp } = await import('../app.js');
+      let controller: SessionController | undefined;
+      const app = await createApp({
+        cwd: dir,
+        resume,
+        prompt: (req) => (controller ? controller.ask(req) : Promise.resolve('deny')),
+        onDiff: (path, diff) => controller?.onDiff(path, diff),
+        // Nobody is at the computer to answer: project hooks and MCP servers run only if trusted there before.
+        confirmTrust: async () => false,
+      });
+      // "dangerous" (no prompts at all) is for someone watching the screen; remotely the guard stays on.
+      if (app.permissions.mode === 'dangerous') app.permissions.mode = 'bypass';
+      controller = new SessionController(app);
+      this.sessions.set(controller.id, controller);
+      return controller.state();
+    } finally {
+      this.creating--;
+    }
   }
 
   async close(id: string): Promise<void> {
@@ -284,9 +292,11 @@ export async function serve(opts: ServeOptions): Promise<void> {
 
   await new Promise<void>((done) => {
     let stopping = false;
+    let keyHandler: ((key: string) => void) | undefined;
     const stop = () => {
       if (stopping) return;
       stopping = true;
+      if (keyHandler) process.stdin.removeListener('data', keyHandler); // no keys are read while closing
       opts.log('Stopping…');
       relay?.link.close();
       void daemon
@@ -302,10 +312,11 @@ export async function serve(opts: ServeOptions): Promise<void> {
       opts.log('Keys: p = new pairing link, q = quit');
       process.stdin.setRawMode(true);
       process.stdin.setEncoding('utf8');
-      process.stdin.on('data', (key: string) => {
+      keyHandler = (key: string) => {
         if (key === 'p') void pairing('New pairing code');
         else if (key === 'q' || key === '\x03') stop();
-      });
+      };
+      process.stdin.on('data', keyHandler);
     }
   });
   if (process.stdin.isTTY) process.stdin.setRawMode(false);
