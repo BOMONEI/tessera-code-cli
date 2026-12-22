@@ -251,6 +251,17 @@ function isContextOverflow(e: unknown): boolean {
  * the older part is summarized in one pass and the turn restarts on a small history. Clearing old tool results is
  * used only on the overflow safety net (a provider 400), where it can free the window without a model call.
  */
+/**
+ * How much of a just-compacted window the recently-edited files' heads may re-occupy: 5% of the effective limit
+ * in characters (~4 characters per token of code), 1% per file, never above the old fixed 20k/100k caps. The old
+ * fixed 5 × 20k characters was ~7% of the 350k default — but a fifth of a small local model's 128k window, right
+ * after a compaction had just freed it.
+ */
+export function recentFilesBudget(contextLimit: number): { perFile: number; total: number } {
+  const perFile = Math.min(20_000, Math.max(2_000, Math.floor(contextLimit / 25)));
+  return { perFile, total: Math.min(100_000, perFile * 5) };
+}
+
 const COMPACT_AT_FRACTION = 0.92; // 92% of the ceiling: a compromise — later compaction than Codex's 90%, while keeping ~9.7k tokens of buffer to absorb the token estimator's error on a 128k window
 
 export class Agent {

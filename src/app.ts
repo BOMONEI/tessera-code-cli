@@ -7,7 +7,7 @@ import { HOME_DIR, THINKING_LEVELS, addProjectAllowRule, loadConfig, projectTrus
 import { loadCatalog, findModel, isAllowedModel, isZdr, modelIsZdr, type ModelInfo } from './providers/catalog.js';
 import { isLocalModel, providerDef, providerKey, setProviderSettings, unknownProviderWarnings } from './providers/registry.js';
 import { PermissionManager, type PermissionMode, type PromptFn } from './permissions.js';
-import { Agent } from './agent/agent.js';
+import { Agent, recentFilesBudget } from './agent/agent.js';
 import { MissingProviderKeyError, NonZdrModelError } from './providers/index.js';
 import { closePool, warmUp } from './providers/net.js';
 import { buildSystemPrompt } from './agent/prompt.js';
@@ -326,11 +326,14 @@ export async function createApp(opts: AppOptions): Promise<App> {
     // After a compaction the current heads of recently edited files are re-injected (claude-code restores them):
     // up to 5 files, ~5k tokens each.
     recentFiles: async () => {
+      // Scaled to the window (see recentFilesBudget): a fixed 5 x 20k characters ate a fifth of a 128k window
+      // right after the compaction that had just freed it.
+      const { perFile } = recentFilesBudget(agent.contextLimit);
       const out: Array<{ path: string; content: string }> = [];
       for (const p of checkpoints.recentTouched(5)) {
         try {
-          const content = (await readFile(p, 'utf8')).slice(0, 20_000);
-          out.push({ path: p, content: content.length === 20_000 ? `${content}\n… (truncated)` : content });
+          const content = (await readFile(p, 'utf8')).slice(0, perFile);
+          out.push({ path: p, content: content.length === perFile ? `${content}\n… (truncated)` : content });
         } catch {
           // deleted or unreadable since: skip
         }

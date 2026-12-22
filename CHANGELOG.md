@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.20 — 2026-12-21
+
+### Fixed
+- **Compaction now frees context on small local models for real.** Right after a compaction, the heads of the
+  recently edited files were re-injected verbatim — a fixed 5 × 20,000 characters, ~25k tokens: ~7% of the
+  350k default, but a fifth of a 128k local model's window, so the compaction that had just freed the context
+  was immediately followed by the biggest single block in it (measured: a 128k window restarting at 32% after
+  a 92% compaction). The injection is scaled to the window now — 5% of the effective limit, 1% per file, never
+  above the old caps — so the same session on a 131k model restarts around 17% after a compaction, and the
+  350k default keeps a proportionate restore.
+
 ## 0.8.19 — 2026-12-21
 
 ### Fixed

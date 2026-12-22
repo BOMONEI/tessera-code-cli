@@ -12,6 +12,7 @@ import { join } from 'node:path';
 const { buildSystemPrompt } = await import('../src/agent/prompt.js');
 const { snapEffort } = await import('../src/providers/catalog.js');
 const { pruneToolResults, compactedHistory, splitForCompaction } = await import('../src/agent/compact.js');
+const { recentFilesBudget } = await import('../src/agent/agent.js');
 
 describe('prompt cache stability', () => {
   it('the system prompt is byte-identical across builds in one session', async () => {
@@ -47,6 +48,23 @@ describe('prompt cache stability', () => {
       { role: 'user', content: expect.stringContaining('a summary') },
       { role: 'assistant', content: expect.any(String) },
     ]);
+  });
+});
+
+describe('recent-files budget after a compaction', () => {
+  it('scales with the window, and never exceeds the old fixed caps', () => {
+    // A 128k local model: 5% of the ceiling in characters — about 6k tokens of restore, not a fifth of the window.
+    const small = recentFilesBudget(Math.floor(131_072 * 0.95));
+    expect(small.perFile).toBe(Math.floor(131_072 * 0.95 / 25));
+    expect(small.total).toBe(small.perFile * 5);
+    // The 350k default stays at or below the old 5 x 20k-character worst case.
+    const big = recentFilesBudget(332_500);
+    expect(big.perFile).toBeLessThanOrEqual(20_000);
+    expect(big.total).toBeLessThanOrEqual(100_000);
+    // A tiny window still gets a usable per-file head, and the caps hold.
+    const tiny = recentFilesBudget(30_000);
+    expect(tiny.perFile).toBeGreaterThanOrEqual(2_000);
+    expect(tiny.total).toBeLessThanOrEqual(100_000);
   });
 });
 
