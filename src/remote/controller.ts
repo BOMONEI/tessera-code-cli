@@ -77,6 +77,7 @@ export class SessionController {
   }
 
   subscribe(fn: Listener): () => void {
+    if (this.closed) return () => {}; // no live subscription can hold a closed controller (or its log) alive
     this.listeners.add(fn);
     return () => void this.listeners.delete(fn);
   }
@@ -154,6 +155,8 @@ export class SessionController {
     this.abort?.abort();
     for (const p of [...this.pending.values()]) p.done('deny');
     this.flushStream();
+    this.emit({ kind: 'closed' }); // open streams end here instead of waiting (and heart-beating) forever
+    this.listeners.clear(); // a subscription closure would otherwise retain this controller and its whole log
     await this.app.close();
   }
 

@@ -145,7 +145,16 @@ export function startLink(opts: LinkOptions): Link {
       const session = eventsRoute(opts.hub, method, path);
       if (session) {
         c.streams.get(id)?.();
-        c.streams.set(id, streamEvents(session, typeof req.after === 'number' ? req.after : undefined, (e) => reply(connId, c, { id, seq: e.seq, event: e.event })));
+        let unsub: (() => void) | undefined;
+        unsub = streamEvents(session, typeof req.after === 'number' ? req.after : undefined, (e) => {
+          reply(connId, c, { id, seq: e.seq, event: e.event });
+          // The session ended: drop the subscription so it cannot hold the (closed) controller alive.
+          if (e.event.kind === 'closed' && unsub) {
+            unsub();
+            c.streams.delete(id);
+          }
+        });
+        c.streams.set(id, unsub);
         return;
       }
       const body = await callApi(opts.hub, opts.devices, { method, path, body: req.body && typeof req.body === 'object' ? req.body : {}, device: c.device! });

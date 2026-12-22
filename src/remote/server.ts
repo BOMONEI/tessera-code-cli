@@ -112,15 +112,24 @@ export async function startServer(hub: Hub, devices: Devices, opts: { port: numb
       const last = req.headers['last-event-id'] ?? url.searchParams.get('after') ?? undefined;
       res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive', 'x-accel-buffering': 'no', ...SECURITY_HEADERS });
       streams.add(res);
-      const stop = streamEvents(session, last === undefined || last === '' ? undefined : Number(last), (e: Sequenced) =>
-        res.write(`${e.seq ? `id: ${e.seq}\n` : ''}data: ${JSON.stringify(e.event)}\n\n`),
-      );
-      const beat = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
-      req.on('close', () => {
-        clearInterval(beat);
-        stop();
+      // A closed session ends its streams now: without this, a stream opened elsewhere (another tab) kept
+      // heart-beating and holding the controller's whole event log until the client disconnected by itself.
+      let stop: (() => void) | undefined;
+      let beat: ReturnType<typeof setInterval> | undefined;
+      const cleanup = () => {
+        if (beat) clearInterval(beat);
+        stop?.();
         streams.delete(res);
+      };
+      stop = streamEvents(session, last === undefined || last === '' ? undefined : Number(last), (e: Sequenced) => {
+        res.write(`${e.seq ? `id: ${e.seq}\n` : ''}data: ${JSON.stringify(e.event)}\n\n`);
+        if (e.event.kind === 'closed') {
+          cleanup();
+          res.end();
+        }
       });
+      beat = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
+      req.on('close', cleanup);
       return;
     }
     send(res, await callApi(hub, devices, { method: req.method ?? '', path: req.url ?? '/', body: req.method === 'POST' ? await json(req) : {}, device }));

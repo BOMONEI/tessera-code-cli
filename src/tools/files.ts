@@ -1,5 +1,6 @@
 import { readFile, writeFile, stat, mkdir } from 'node:fs/promises';
-import { existsSync, realpathSync } from 'node:fs';
+import { createReadStream, existsSync, realpathSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { basename, dirname, extname, join, relative, isAbsolute, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { tool } from 'ai';
@@ -14,6 +15,37 @@ const MAX_LINES = 2000;
 const MAX_LINE_LENGTH = 2000;
 /** Cap on a document's extracted text: past it, page images are the way to read on. */
 const MAX_DOC_TEXT_CHARS = 150_000;
+
+/** A read never scans past this many lines to find its window; deeper offsets go through bash (sed/awk stream too). */
+const MAX_SCAN_LINES = 2_000_000;
+
+/**
+ * Reads only the `limit` lines starting at `offset`, streaming: loading a 200 MB log whole just to show 2,000
+ * lines of it spiked the heap by the file's size (and this machine may be the one running the model server).
+ * Memory stays at the window; the cost is a sequential scan to `offset`, capped at MAX_SCAN_LINES.
+ */
+async function readTextWindow(abs: string, offset: number, limit: number): Promise<{ lines: string[]; total: number; capped: boolean }> {
+  const rl = createInterface({ input: createReadStream(abs, { encoding: 'utf8' }), crlfDelay: Infinity });
+  const lines: string[] = [];
+  let total = 0;
+  let capped = false;
+  try {
+    for await (const line of rl) {
+      total++;
+      if (total > MAX_SCAN_LINES) {
+        capped = true;
+        break;
+      }
+      if (total >= offset) {
+        lines.push(line);
+        if (lines.length >= limit) break;
+      }
+    }
+  } finally {
+    rl.close();
+  }
+  return { lines, total, capped };
+}
 
 async function mtime(path: string): Promise<number> {
   return (await stat(path)).mtimeMs;
@@ -202,16 +234,24 @@ export function fileTools(ctx: ToolContext) {
           if (denied) return denied;
         }
         if (kind !== 'text') return readVisual(ctx, abs, kind, pages, abortSignal);
-        const content = await readFile(abs, 'utf8');
+        const window = await readTextWindow(abs, offset, limit);
+        if (window.total === 0 && !window.capped) {
+          remember(ctx, abs, s.mtimeMs);
+          return '(file is empty)';
+        }
+        if (window.capped && window.lines.length === 0) {
+          return `(the file has more than ${MAX_SCAN_LINES} lines; read that deep with bash: \`sed -n '${offset},${offset + limit - 1}p' ${path}\`)`;
+        }
+        if (window.lines.length === 0) {
+          return `(nothing to show: the file has ${window.total} line${window.total === 1 ? '' : 's'}; offset ${offset} is past the end)`;
+        }
         remember(ctx, abs, s.mtimeMs);
-        if (content.length === 0) return '(file is empty)';
-        const lines = content.split('\n');
-        if (offset > lines.length) return `(nothing to show: the file has ${lines.length} line${lines.length === 1 ? '' : 's'}; offset ${offset} is past the end)`;
-        const slice = lines.slice(offset - 1, offset - 1 + limit);
+        const slice = window.lines;
         const body = slice
           .map((l, i) => `${String(offset + i).padStart(6)}\t${l.length > MAX_LINE_LENGTH ? l.slice(0, MAX_LINE_LENGTH) + '…' : l}`)
           .join('\n');
-        const remaining = lines.length - (offset - 1 + slice.length);
+        const remaining = window.capped ? -1 : window.total - (offset - 1 + slice.length);
+        if (remaining === -1) return `${body}\n\n(more than ${MAX_SCAN_LINES} lines; use bash (sed/awk) to read deeper offsets)`;
         return remaining > 0 ? `${body}\n\n(${remaining} more lines; use offset=${offset + slice.length} to continue)` : body;
       },
     }),

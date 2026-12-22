@@ -33,7 +33,9 @@ export type RemoteEvent =
   | { kind: 'permission-done'; id: string; decision: Decision }
   /** A command asks to pick one option (answered with POST …/choose). */
   | { kind: 'choose'; id: string; title: string; options: Array<{ label: string; hint?: string }> }
-  | { kind: 'choose-done'; id: string };
+  | { kind: 'choose-done'; id: string }
+  /** The session was closed on the computer: nothing more will come; streams end here. */
+  | { kind: 'closed' };
 
 export interface SessionState {
   /** The daemon's handle for this session (stays the same across /clear, /new and /resume). */

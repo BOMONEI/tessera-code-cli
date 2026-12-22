@@ -1,5 +1,5 @@
 import { streamText, isStepCount, type ModelMessage, type ToolSet, type LanguageModelUsage } from 'ai';
-import { createModel, costOf } from '../providers/index.js';
+import { createModel, costOf, isCodexBackend } from '../providers/index.js';
 import { retrySameModel, isTransportError, isRetryableStatus } from '../providers/net.js';
 import type { ModelInfo } from '../providers/catalog.js';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
@@ -610,7 +610,10 @@ export class Agent {
           }
           return false;
         },
-        maxOutputTokens: Math.min(this.model.output, MAX_OUTPUT_TOKENS),
+        // The Codex backend rejects max_output_tokens (400) and expects store:false: both as call options, so
+        // the request body never needs a parse-and-re-serialize round-trip of the whole history, every step.
+        maxOutputTokens: isCodexBackend(this.model) ? undefined : Math.min(this.model.output, MAX_OUTPUT_TOKENS),
+        providerOptions: isCodexBackend(this.model) ? { openai: { store: false } } : undefined,
         // Mapped to reasoning_effort / thinking budgets per provider; non-reasoning models get no parameter. The level is
         // always explicit: leaving it to the provider default answered noticeably later on OpenCode Go.
         reasoning: this.model.reasoning ? this.turnLevel : undefined,

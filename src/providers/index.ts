@@ -66,7 +66,7 @@ function otherProviderModel(info: ModelInfo): LanguageModel {
             'openai-beta': 'responses=experimental',
             ...(accountId ? { 'chatgpt-account-id': accountId } : {}),
           },
-          fetch: (input, init) => apiFetch(input, { ...init, body: codexRequestBody(typeof init?.body === 'string' ? init.body : undefined) }),
+          fetch: apiFetch,
         }).responses(model);
       }
       return createOpenAI({ baseURL, apiKey: key, headers, fetch: apiFetch }).responses(model);
@@ -160,17 +160,15 @@ function openCodeGoModel(info: ModelInfo, opts: ProviderOptions): LanguageModel 
   }
 }
 
-/** The Codex backend rejects `max_output_tokens` (400) and expects `store: false`; everything else passes. */
-export function codexRequestBody(body: string | undefined): string | undefined {
-  if (!body) return body;
-  try {
-    const j = JSON.parse(body) as Record<string, unknown>;
-    delete j.max_output_tokens;
-    j.store = false;
-    return JSON.stringify(j);
-  } catch {
-    return body;
-  }
+/**
+ * The model runs on the Codex backend (a ChatGPT subscription drives chatgpt.com/backend-api, not
+ * api.openai.com): it rejects `max_output_tokens` (400) and expects `store: false`. Both are passed as call
+ * options now (agent.ts sends `providerOptions.openai.store` and no token cap), so no request body is ever
+ * parsed and re-serialized — the old per-request rewrite cost a full JSON round-trip of the whole history,
+ * every step.
+ */
+export function isCodexBackend(info: ModelInfo): boolean {
+  return info.provider === 'openai' && Boolean(providerSettings('openai').oauth?.accessToken);
 }
 
 export function costOf(info: ModelInfo, usage: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }): number {

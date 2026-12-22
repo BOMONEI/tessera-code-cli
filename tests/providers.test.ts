@@ -286,15 +286,15 @@ describe('thinking-only models', () => {
   });
 });
 
-describe('codex request body', () => {
-  it('drops max_output_tokens (the backend 400s on it) and forces store:false', async () => {
-    const { codexRequestBody } = await import('../src/providers/index.js');
-    const out = codexRequestBody(JSON.stringify({ model: 'gpt-5.4', input: [], max_output_tokens: 32_000 }))!;
-    const j = JSON.parse(out) as Record<string, unknown>;
-    expect(j.max_output_tokens).toBeUndefined();
-    expect(j.store).toBe(false);
-    expect(j.model).toBe('gpt-5.4');
-    expect(codexRequestBody(undefined)).toBeUndefined();
-    expect(codexRequestBody('not json')).toBe('not json');
+describe('codex backend detection', () => {
+  it('true only for the openai provider with a ChatGPT subscription', async () => {
+    const { isCodexBackend } = await import('../src/providers/index.js');
+    setProviderSettings({ openai: { oauth: { accessToken: 'tok', expiresAt: Date.now() + 60_000 } } });
+    try {
+      expect(isCodexBackend({ id: 'openai/gpt-5.4', name: 'g', format: 'chat', context: 1, output: 1, reasoning: false, cost: { input: 0, output: 0, cacheRead: 0 }, provider: 'openai' })).toBe(true);
+      expect(isCodexBackend({ id: 'gpt-5.4', name: 'g', format: 'chat', context: 1, output: 1, reasoning: false, cost: { input: 0, output: 0, cacheRead: 0 } })).toBe(false);
+    } finally {
+      setProviderSettings({}); // the suite's beforeEach resets it anyway; this keeps the block self-contained
+    }
   });
 });

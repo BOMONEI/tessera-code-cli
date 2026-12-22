@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.21 — 2026-12-21
+
+### Fixed
+- **A closed remote session no longer leaves its streams (and the tabs watching them) hanging.** Closing a
+  session never told the open event streams about it: a stream opened from another tab kept heart-beating
+  forever while holding the session's whole event log, every new stream waited on a 32-slot cap filled by
+  these zombies, and the phone showed a session that was already gone. The session now emits a final "closed"
+  event on close; the server ends the stream on it, the relay drops its subscription, and the browser says so
+  and refreshes its session list. No subscription can retain a closed controller any more.
+- **Reading a large file no longer loads the whole file to show a slice of it.** `read` with offset/limit
+  streamed through a 200 MB log line by line but loaded it whole first — a transient heap spike the size of
+  the file, on the very machine that may be running the model server. The read scans to the requested window
+  only now (capped at two million lines; deeper offsets get a `sed` hint).
+- **The Codex backend's per-step body rewrite is gone.** Every request to the ChatGPT subscription was parsed
+  and re-serialized whole just to drop `max_output_tokens` and set `store: false` — a full JSON round-trip of
+  the system prompt, the history and the step, per step. Both go as call options now (`providerOptions`), so
+  the body passes through untouched.
+- **A long single-block answer no longer re-renders itself whole every streaming tick.** A response that is
+  one giant code fence made the live view re-lex, re-highlight and re-wrap everything at up to 20 fps just to
+  show the last few rows; the live text is capped to what the view can show now, and the finished-prefix
+  check runs twice a second instead of every tick. The full answer still lands in the history untouched.
+
+### Changed
+- docs/releasing.md: the snapshot chain table is current again (0.8.19, 0.8.20).
+
 ## 0.8.20 — 2026-12-21
 
 ### Fixed

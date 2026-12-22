@@ -638,18 +638,35 @@ export function TuiApp({
   // Streaming markdown: finished blocks are rendered and printed for good; only the block still being written
   // stays in the live area (re-rendered as it grows, throttled).
   const renderTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // The live view shows only the last few rows: rendering a giant unstable block whole (one long code fence,
+  // 100 KB+) re-lexed, re-highlighted and re-wrapped all of it every 50 ms tick for nothing.
+  const LIVE_RENDER_CAP = 32_000;
+  const THINK_TAIL_CAP = 8_000;
+  const stableCut = useRef(0);
+  const stableCheckedAt = useRef(0);
   const renderLive = useCallback(() => {
     renderTimer.current = undefined;
     const md = markdown();
-    const cut = md ? md.stablePrefixLength(streamRef.current) : 0;
+    // The stable cut needs a full re-lex of everything streamed so far; blocks finish in bursts, so checking
+    // it twice a second costs nothing visually and keeps the tick itself bounded.
+    const now = Date.now();
+    if (md && now - stableCheckedAt.current >= 500) {
+      stableCheckedAt.current = now;
+      stableCut.current = md.stablePrefixLength(streamRef.current);
+    }
+    const cut = stableCut.current;
     if (cut > 0) {
       const done = trimBlock(streamRef.current.slice(0, cut));
       streamRef.current = streamRef.current.slice(cut);
+      stableCut.current = 0;
       if (done) push({ kind: 'assistant', markdown: done });
     }
     const rest = trimBlock(streamRef.current);
-    setStreaming(rest ? (md ? md.renderStreaming(rest, widthRef.current - 1) : rest) : '');
-    setThinkingLive(reasoningRef.current?.text.trim() ?? '');
+    const shown = rest.length > LIVE_RENDER_CAP ? rest.slice(-LIVE_RENDER_CAP) : rest;
+    setStreaming(shown ? (md ? md.renderStreaming(shown, widthRef.current - 1) : shown) : '');
+    // streamTail wraps its whole input at up to 20 fps: the thinking tail gets the same bound.
+    const thought = reasoningRef.current?.text.trim() ?? '';
+    setThinkingLive(thought.length > THINK_TAIL_CAP ? `… ${thought.slice(-THINK_TAIL_CAP)}` : thought);
   }, [push]);
   const scheduleRender = useCallback(() => {
     renderTimer.current ??= setTimeout(renderLive, 50);
@@ -659,6 +676,7 @@ export function TuiApp({
   const flushStream = useCallback(() => {
     if (renderTimer.current) clearTimeout(renderTimer.current);
     renderTimer.current = undefined;
+    stableCut.current = 0;
     const text = trimBlock(streamRef.current);
     streamRef.current = '';
     setStreaming('');

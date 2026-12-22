@@ -196,6 +196,10 @@ function apply(seq: number, ev: RemoteEvent): void {
       return add(seq, el('div', 'error-line', `✗ ${ev.text}`));
     case 'turn-finish':
       return add(seq, el('div', 'summary', ev.summary));
+    case 'closed':
+      notice('This session was closed on the computer.', false);
+      void refresh();
+      return;
     case 'discard': {
       for (const node of [...logEl.children] as HTMLElement[]) if (Number(node.dataset.seq) >= ev.from) node.remove();
       // Only the device that sent it would know it was its own: offer it back wherever the input is empty.
