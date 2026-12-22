@@ -175,6 +175,32 @@ function pct(n: number, of: number): string {
   return `${((n / of) * 100).toFixed(0)}%`;
 }
 
+/** Flips MCP servers on/off in the global config and reconnects (the switch /mcp's picker toggles). */
+async function mcpSwitch(app: App, affected: string[], on: boolean): Promise<CommandResult> {
+  const servers: Record<string, McpServerConfig> = { ...(app.config.mcpServersAll ?? {}), ...app.config.mcpServers };
+  for (const name of affected) servers[name] = { ...servers[name]!, enabled: on };
+  await saveGlobalSetting('mcpServers', servers);
+  app.config.mcpServersAll = servers;
+  app.config.mcpServers = Object.fromEntries(Object.entries(servers).filter(([, s]) => s.enabled !== false));
+  const status = await app.reloadMcp();
+  const lines = [
+    `${on ? 'Enabled' : 'Disabled'} ${affected.length === 1 ? `MCP server "${affected[0]}"` : `all ${affected.length} MCP servers`}. Saved to ~/.tessera-code/config.json.`,
+    ...status.map((s) => (s.ok ? `● ${s.name}: ${s.tools.length} tools` : `✗ ${s.name}: ${s.error}`)),
+  ];
+  return { output: lines.join('\n') };
+}
+
+/** The status text under /mcp (connected servers with their tools, then the turned-off ones). */
+function mcpLines(app: App, status: Array<{ name: string; ok: boolean; error?: string; tools: string[] }>, servers: Record<string, McpServerConfig>): string {
+  const lines = status.map((s) => (s.ok ? `● ${s.name}: ${s.tools.length} tools (${s.tools.join(', ')})` : `✗ ${s.name}: ${s.error}`));
+  const off = Object.entries(servers)
+    .filter(([, s]) => s.enabled === false)
+    .filter(([name]) => !status.some((s) => s.name === name))
+    .map(([name]) => `○ ${name}: off (select it to turn on)`);
+  if (off.length) lines.push('', ...off);
+  return lines.join('\n') || 'No MCP servers configured.';
+}
+
 export const BUILTIN_COMMANDS: SlashCommand[] = [
   {
     name: 'serve',
@@ -224,10 +250,32 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
   },
   {
     name: 'help',
-    description: 'list commands',
+    description: 'list commands, grouped',
     async run(app) {
       const all = await loadCommands(app.ctx.cwd, await app.listSkills());
-      return { output: all.map((c) => `/${(c.name + (c.argHint ? ` ${c.argHint}` : '')).padEnd(22)} ${c.description}`).join('\n') };
+      const byName = new Map(all.map((c) => [c.name, c]));
+      const groups: Array<[string, string[]]> = [
+        ['Session', ['new', 'resume', 'sessions', 'rename', 'fork', 'compact', 'context', 'memo', 'exit']],
+        ['Model & providers', ['model', 'providers', 'auth', 'login', 'forget']],
+        ['Behavior', ['agents', 'mode', 'permissions', 'think', 'system-prompt', 'rule']],
+        ['Skills & MCP', ['skills', 'mcp']],
+        ['Account sync', ['sync']],
+        ['History & output', ['undo', 'rewind', 'diff', 'copy']],
+        ['Maintenance', ['update', 'doctor', 'changelog', 'stats', 'cost', 'serve', 'init', 'keys', 'help']],
+      ];
+      const line = (c: SlashCommand) => `  ${(c.name + (c.argHint ? ` ${c.argHint}` : '')).padEnd(24)} ${c.description}`;
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const [title, names] of groups) {
+        const rows = names.map((n) => byName.get(n)).filter((c): c is SlashCommand => Boolean(c));
+        if (!rows.length) continue;
+        out.push(title, ...rows.map(line), '');
+        for (const c of rows) seen.add(c.name);
+      }
+      const rest = all.filter((c) => !seen.has(c.name));
+      if (rest.length) out.push('Other', ...rest.map(line), '');
+      out.push('Keys: /keys · Many commands open a picker when run bare: choose there, esc to leave.');
+      return { output: out.join('\n') };
     },
   },
   {
@@ -301,9 +349,9 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
     },
   },
   {
-    name: 'prompt',
-    description: 'add your own instructions: global (every project) or for this project',
-    argHint: '[global|project <text> | remove g1|p1]',
+    name: 'rule',
+    description: 'your own instruction snippets (TESSERA.md): bare opens the picker; /rule <text> saves it; /rule g1 removes',
+    argHint: '[<text> | g1|p1]',
     async run(app, arg) {
       const text = arg.trim();
       const files = { global: promptFile('global', app.ctx.cwd), project: promptFile('project', app.ctx.cwd) };
@@ -313,38 +361,59 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
         await app.reloadInstructions();
         return { output: `Added to ${where(scope)} as ${scope[0]}${n} (${scope === 'global' ? 'every project' : 'this project'}). Applies from the next message.` };
       };
-      if (!text) {
-        const [g, p] = await Promise.all([listPrompts(files.global), listPrompts(files.project)]);
-        const list = (items: string[], key: string) => (items.length ? items.map((t, i) => `  ${key}${i + 1}. ${t.replace(/\n/g, '\n      ')}`).join('\n') : '  (none)');
-        return {
-          output: [
-            `Global — every project (${where('global')}):`,
-            list(g, 'g'),
-            `Project — this project only (${where('project')}):`,
-            list(p, 'p'),
-            '',
-            'Add: /prompt global <text> · /prompt project <text> · remove: /prompt remove g1',
-          ].join('\n'),
-        };
-      }
-      const scoped = /^(global|project)\s+([\s\S]+)$/i.exec(text);
-      if (scoped) return add(scoped[1]!.toLowerCase() as PromptScope, scoped[2]!);
-      const removal = /^(?:remove|rm|delete)\s+([gp])(\d+)$/i.exec(text);
+      const removal = /^(?:remove\s+|rm\s+|delete\s+)?([gp])(\d+)$/i.exec(text);
       if (removal) {
         const scope: PromptScope = removal[1]!.toLowerCase() === 'g' ? 'global' : 'project';
         const removed = await removePrompt(files[scope], Number(removal[2]));
         await app.reloadInstructions();
         return { output: `Removed from ${where(scope)}: ${removed.split('\n')[0]}` };
       }
-      if (/^(global|project|remove|rm|delete)$/i.test(text)) return { output: 'Usage: /prompt global <text> · /prompt project <text> · /prompt remove g1' };
+      const scoped = /^(global|project)\s+([\s\S]+)$/i.exec(text);
+      if (scoped) return add(scoped[1]!.toLowerCase() as PromptScope, scoped[2]!);
+      if (/^(global|project|remove|rm|delete)$/i.test(text)) return { output: 'Usage: /rule global <text> · /rule project <text> · /rule g1 · bare opens the picker' };
+      if (text) {
+        return {
+          choose: {
+            title: 'Save this rule for',
+            options: [
+              { label: 'Every project (global)', hint: where('global') },
+              { label: 'This project only', hint: `${where('project')} in ${app.ctx.cwd}` },
+            ],
+            select: (i) => add(i === 0 ? 'global' : 'project', text),
+          },
+        };
+      }
+      // Bare: the lists plus a picker — where a new rule goes (the input gets the continuation typed in), or
+      // which existing one to remove (checkbox-style: the picker reopens after each removal until esc).
+      const [g, p] = await Promise.all([listPrompts(files.global), listPrompts(files.project)]);
+      const lines = (items: string[], key: string) => (items.length ? items.map((t, i) => `  ${key}${i + 1}. ${t.replace(/\n/g, ' ')}`).join('\n') : '  (none)');
+      const options: Choice['options'] = [
+        { label: 'Add a rule for every project…', hint: where('global') },
+        { label: 'Add a rule for this project…', hint: `${where('project')} in ${app.ctx.cwd}` },
+        ...g.map((t, i) => ({ label: `Remove g${i + 1}: ${t.replace(/\n/g, ' ').slice(0, 60)}`, hint: 'global' })),
+        ...p.map((t, i) => ({ label: `Remove p${i + 1}: ${t.replace(/\n/g, ' ').slice(0, 60)}`, hint: 'project' })),
+      ];
+      const output = [
+        `Global — every project (${where('global')}):`,
+        lines(g, 'g'),
+        `Project — this project only (${where('project')}):`,
+        lines(p, 'p'),
+      ].join('\n');
       return {
+        output,
         choose: {
-          title: 'Save this prompt for',
-          options: [
-            { label: 'Every project (global)', hint: where('global') },
-            { label: 'This project only', hint: `${where('project')} in ${app.ctx.cwd}` },
-          ],
-          select: (i) => add(i === 0 ? 'global' : 'project', text),
+          title: 'Your rules',
+          options,
+          async select(i) {
+            if (i === 0) return { input: 'rule global ', output: 'Type the rule and press enter (it lands in ~/.tessera-code/TESSERA.md).' };
+            if (i === 1) return { input: 'rule project ', output: 'Type the rule and press enter (it lands in .tessera/TESSERA.md).' };
+            const gi = i - 2;
+            const id = gi >= 0 ? `g${gi + 1}` : `p${gi - g.length + 1}`;
+            const scope: PromptScope = gi >= 0 ? 'global' : 'project';
+            const removed = await removePrompt(files[scope], Number(id.slice(1)));
+            await app.reloadInstructions();
+            return { output: `Removed from ${where(scope)}: ${removed.split('\n')[0]}`, choose: (await runCommand(app, '/rule')).choose };
+          },
         },
       };
     },
@@ -387,76 +456,116 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
   },
   {
     name: 'skills',
-    description: 'list skills (yours, the project\'s and Claude\'s ~/.claude/skills); off ones are marked',
-    async run(app) {
-      const enabled = (s: Skill) => app.config.skills?.[s.name] !== false;
-      const skills = (await discoverSkills({ home: HOME_DIR, cwd: app.ctx.cwd, projectTrusted: app.projectTrusted })).filter(enabled || undefined);
-      const all = await discoverSkills({ home: HOME_DIR, cwd: app.ctx.cwd, projectTrusted: app.projectTrusted });
-      const usable = all.filter(enabled);
-      if (!all.length) return { output: 'No skills yet. Add one: /skill install <git URL or folder> · /skill new <name>' };
-      const where: Record<Skill['source'], string> = { project: '.tessera/skills', global: '~/.tessera-code/skills', 'claude-project': '.claude/skills', claude: '~/.claude/skills' };
-      return {
-        output: [
-          ...all.map((s) => `/${s.name.padEnd(24)} ${enabled(s) ? '' : '(off) '}${(s.description || '(no description)').replace(/\s+/g, ' ').slice(0, 90)}  · ${where[s.source]}`),
-          '',
-          `The agent picks one when a task fits; /<name> [task] runs it directly. ${usable.length < all.length ? `${all.length - usable.length} off — /skill on <name>` : ''}Manage: /skill install|new|remove · /skill on|off <name>`,
-        ].filter(Boolean).join('\n'),
-      };
-    },
-  },
-  {
-    name: 'skill',
-    description: 'manage skills: install <git URL|folder> [global|project] · new <name> [global|project] · remove <name> · on|off <name>',
-    argHint: 'install|new|remove|on|off …',
+    description: 'skills: bare lists them and toggles (checkbox); install and create are in the picker; /<name> runs one',
     async run(app, arg) {
+      // Guided continuations typed after a picker choice (and kept for muscle memory): /skills install|new <source>,
+      // /skills on|off <name>, /skills remove <name>.
       const [sub = '', target = '', scopeArg = 'global'] = arg.trim().split(/\s+/);
       const scope = scopeArg === 'project' ? 'project' : 'global';
-      const roots = { home: HOME_DIR, cwd: app.ctx.cwd };
-      const dir = skillTarget(scope, roots);
+      const dir = skillTarget(scope, { home: HOME_DIR, cwd: app.ctx.cwd });
       const shown = scope === 'global' ? '~/.tessera-code/skills' : '.tessera/skills';
-      // A skill the user adds to the project themselves is trusted along with the project (if it was trusted already),
-      // so the next start does not ask about it.
-      const done = async (output: string): Promise<CommandResult> => {
+      const trustedDone = async (output: string): Promise<CommandResult> => {
         if (scope === 'project' && app.projectTrusted) await trustProject(app.ctx.cwd, (await projectTrust(app.ctx.cwd)).hash);
         await app.reloadInstructions();
         return { output };
       };
-      // on/off: a per-skill switch in config ("skills": { name: true|false }); a disabled skill is invisible to the
-      // agent (no prompt entry, not callable) until turned back on.
       if ((sub === 'on' || sub === 'off') && target) {
         const name = target.toLowerCase();
-        const all = await discoverSkills({ home: HOME_DIR, cwd: app.ctx.cwd, projectTrusted: app.projectTrusted });
-        if (!all.some((s) => s.name === name)) return { output: `No skill "${name}". See /skills.` };
+        const known = await discoverSkills({ home: HOME_DIR, cwd: app.ctx.cwd, projectTrusted: app.projectTrusted });
+        if (!known.some((s) => s.name === name)) return { output: `No skill "${name}". See /skills.` };
         const switches = { ...(app.config.skills ?? {}) };
         if (sub === 'on') delete switches[name];
         else switches[name] = false;
         app.config.skills = switches;
         await saveGlobalSetting('skills', switches);
         await app.reloadInstructions();
-        return { output: sub === 'on' ? `/skill ${name} is on — usable again from your next message.` : `/skill ${name} is off — hidden from the agent until /skill on ${name}. Saved as the default.` };
+        return { output: sub === 'on' ? `/skills: ${name} is on — usable again from your next message.` : `/skills: ${name} is off — hidden from the agent until /skills on ${name}. Saved as the default.` };
       }
       if (sub === 'install' && target) {
         const r = await installSkills(target, dir);
         const parts = [r.installed.length ? `Installed ${r.installed.map((n) => `/${n}`).join(', ')} into ${shown}.` : 'Nothing new installed.'];
-        if (r.skipped.length) parts.push(`Already there (not replaced): ${r.skipped.join(', ')} — /skill remove <name> first to reinstall.`);
-        return done(parts.join(' '));
+        if (r.skipped.length) parts.push(`Already there (not replaced): ${r.skipped.join(', ')} — remove it first to reinstall.`);
+        return trustedDone(parts.join(' '));
       }
-      if (sub === 'new' && target) return done(`Created ${await createSkill(target, dir)} — edit its description and instructions.`);
+      if (sub === 'new' && target) return trustedDone(`Created ${await createSkill(target, dir)} — edit its description and instructions.`);
       if (sub === 'remove' && target) {
-        const skill = (await discoverSkills({ home: HOME_DIR, cwd: app.ctx.cwd, projectTrusted: app.projectTrusted })).find((s) => s.name === target.toLowerCase());
+        const known = await discoverSkills({ home: HOME_DIR, cwd: app.ctx.cwd, projectTrusted: app.projectTrusted });
+        const skill = known.find((s) => s.name === target.toLowerCase());
         if (!skill) return { output: `No skill "${target}". See /skills.` };
         if (skill.source !== 'global' && skill.source !== 'project') return { output: `${skill.name} belongs to Claude (${skill.dir}); remove it there.` };
         await rm(skill.dir, { recursive: true, force: true });
-        const removedScope = skill.source;
-        if (removedScope === 'project' && app.projectTrusted) await trustProject(app.ctx.cwd, (await projectTrust(app.ctx.cwd)).hash);
+        if (skill.source === 'project' && app.projectTrusted) await trustProject(app.ctx.cwd, (await projectTrust(app.ctx.cwd)).hash);
         await app.reloadInstructions();
         return { output: `Removed /${skill.name} (${skill.dir}).` };
       }
-      return { output: 'Usage: /skill install <git URL|folder> [global|project] · /skill new <name> [global|project] · /skill remove <name> · /skill on|off <name>' };
+      const all = await discoverSkills({ home: HOME_DIR, cwd: app.ctx.cwd, projectTrusted: app.projectTrusted });
+      const enabled = (s: Skill) => app.config.skills?.[s.name] !== false;
+      const where: Record<Skill['source'], string> = { project: '.tessera/skills', global: '~/.tessera-code/skills', 'claude-project': '.claude/skills', claude: '~/.claude/skills' };
+      if (!all.length) {
+        return {
+          output: 'No skills yet.',
+          choose: {
+            title: 'Skills',
+            options: [
+              { label: 'Install from a Git URL or folder…', hint: 'you paste the source next' },
+              { label: 'Create a new skill…', hint: 'you type the name next' },
+            ],
+            select: async (i) => (i === 0 ? { input: 'skills install ', output: 'Paste the Git URL (or folder path) after "skills install", add "project" to put it in this repo, and press enter.' } : { input: 'skills new ', output: 'Type the skill name after "skills new" (add "project" for this repo) and press enter.' }),
+          },
+        };
+      }
+      const usable = all.filter(enabled);
+      const output = [
+        ...all.map((s) => `/${s.name.padEnd(24)} ${enabled(s) ? '' : '(off) '}${(s.description || '(no description)').replace(/\s+/g, ' ').slice(0, 90)}  · ${where[s.source]}`),
+        '',
+        `The agent picks one when a task fits; /<name> [task] runs it directly.${usable.length < all.length ? ` ${all.length - usable.length} off.` : ''}`,
+      ].join('\n');
+      return {
+        output,
+        choose: {
+          title: 'Skills (select toggles it; esc when done)',
+          options: [
+            { label: '↻ Install from a Git URL or folder…', hint: 'you paste the source next' },
+            { label: '✎ Create a new skill…', hint: 'you type the name next' },
+            { label: '✗ Remove a skill…', hint: "yours only; Claude's are removed there" },
+            ...all.map((s) => ({ label: `${enabled(s) ? '●' : '○'} ${s.name}`, hint: `${enabled(s) ? 'on — turn off' : 'off — turn on'} · ${(s.description || '').replace(/\s+/g, ' ').slice(0, 60)}` })),
+          ],
+          async select(i) {
+            if (i === 0) return { input: 'skills install ', output: 'Paste the Git URL (or folder path) after "skills install", add "project" to put it in this repo, and press enter.' };
+            if (i === 1) return { input: 'skills new ', output: 'Type the skill name after "skills new" (add "project" for this repo) and press enter.' };
+            if (i === 2) {
+              const removable = all.filter((s) => s.source === 'global' || s.source === 'project');
+              if (!removable.length) return { output: 'No removable skills — the rest belong to Claude (~/.claude/skills).' };
+              return {
+                choose: {
+                  title: 'Remove which skill?',
+                  options: removable.map((s) => ({ label: s.name, hint: where[s.source] })),
+                  select: async (j) => {
+                    const skill = removable[j]!;
+                    await rm(skill.dir, { recursive: true, force: true });
+                    if (skill.source === 'project' && app.projectTrusted) await trustProject(app.ctx.cwd, (await projectTrust(app.ctx.cwd)).hash);
+                    await app.reloadInstructions();
+                    return { output: `Removed /${skill.name} (${skill.dir}).` };
+                  },
+                },
+              };
+            }
+            const skill = all[i - 3]!;
+            const switches = { ...(app.config.skills ?? {}) };
+            if (enabled(skill)) switches[skill.name] = false;
+            else delete switches[skill.name];
+            app.config.skills = switches;
+            await saveGlobalSetting('skills', switches);
+            await app.reloadInstructions();
+            const state = enabled(skill) ? 'off — hidden from the agent until turned back on. Saved as the default.' : 'on — usable again from your next message.';
+            return { output: `/skills: ${skill.name} is ${state}`, choose: (await runCommand(app, '/skills')).choose };
+          },
+        },
+      };
     },
   },
   {
-    name: 'command',
+    name: 'keys',
     description: 'keyboard shortcuts and what the bottom bar shows',
     async run() {
       return { output: KEYS_HELP };
@@ -475,7 +584,7 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
         const { provider } = splitModelId(arg);
         if (provider !== OPENCODE_GO && !providerKey(provider)) return { output: `No API key for ${providerDef(provider)?.name ?? provider}: /auth ${provider} <key> first. See /providers.` };
         if (provider === OPENCODE_GO && app.catalog.some((m) => m.id === arg)) return { output: `${arg} is not zero-data-retention and is not allowed on OpenCode Go.` };
-        return { output: `Unknown model "${arg}". See /models.` };
+        return { output: `Unknown model "${arg}". See /model.` };
       }
       await app.setModel(arg);
       if (save) await saveGlobalSetting('model', arg); // new sessions start with this model too
@@ -488,17 +597,6 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
         value: m.id,
         hint: `${m.id === app.agent.model.id ? 'current · ' : ''}${modelIsZdr(m) ? '' : 'non-ZDR · '}ctx ${formatTokens(m.context)} · $${m.cost.input}/$${m.cost.output} per 1M${m.reasoning ? ' · thinking' : ''}`,
       }));
-    },
-  },
-  {
-    name: 'models',
-    description: 'list models you can use (OpenCode Go and connected providers)',
-    async run(app) {
-      return {
-        output: (await pickableModels(app))
-          .map((m) => `${m.id === app.agent.model.id ? '●' : ' '} ${m.id.padEnd(40)} ${(modelIsZdr(m) ? 'ZDR' : 'non-ZDR').padEnd(8)} ctx ${formatTokens(m.context).padEnd(7)} $${m.cost.input}/$${m.cost.output}`)
-          .join('\n'),
-      };
     },
   },
   {
@@ -525,24 +623,31 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
     run: newSession,
   },
   {
-    name: 'clear',
-    description: 'same as /new',
-    run: newSession,
-  },
-  {
     name: 'changelog',
-    description: 'release notes: this version | all | a version',
-    argHint: '[all|x.y.z]',
+    description: 'release notes: bare picks this version or all; /changelog <x.y.z> shows one',
+    argHint: '[x.y.z]',
     async run(_app, arg) {
       const sections = await readChangelog();
       if (!sections.length) return { output: 'No CHANGELOG.md found in this installation.' };
-      const wanted = arg === 'all' ? sections : sections.filter((s) => s.version === (arg || VERSION));
-      if (!wanted.length) return { output: `No notes for ${arg || VERSION}. Versions: ${sections.map((s) => s.version).join(', ')}` };
+      if (!arg.trim()) {
+        return {
+          choose: {
+            title: 'Release notes',
+            options: [
+              { label: `Changes in this version (${VERSION})`, hint: 'what the update installed' },
+              { label: 'The whole changelog', hint: 'every version, newest first' },
+              ...sections.filter((s) => s.version !== VERSION).slice(0, 8).map((s) => ({ label: `Version ${s.version}`, hint: '' })),
+            ],
+            select: async (i) => {
+              const wanted = i === 0 ? sections.filter((s) => s.version === VERSION) : i === 1 ? sections : sections.filter((s) => s.version === sections.filter((x) => x.version !== VERSION)[i - 2]!.version);
+              return { markdown: wanted.map((s) => s.markdown).join('\n\n') };
+            },
+          },
+        };
+      }
+      const wanted = sections.filter((s) => s.version === arg.trim());
+      if (!wanted.length) return { output: `No notes for ${arg}. Versions: ${sections.map((s) => s.version).join(', ')}` };
       return { markdown: wanted.map((s) => s.markdown).join('\n\n') };
-    },
-    async suggest() {
-      const sections = await readChangelog();
-      return [{ value: 'all', hint: 'every version' }, ...sections.map((s) => ({ value: s.version, hint: s.version === VERSION ? 'current' : '' }))];
     },
   },
   {
@@ -661,7 +766,27 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
     async run(app, arg) {
       const modes = SYSTEM_PROMPT_MODES as readonly string[];
       if (arg && !modes.includes(arg)) return { output: `Usage: /system-prompt [on|off|user]` };
-      const next: SystemPromptMode = (arg || (app.config.builtinPrompt === 'on' ? 'off' : 'on')) as SystemPromptMode;
+      if (!arg) {
+        const current = app.config.builtinPrompt;
+        return {
+          choose: {
+            title: 'System prompt (select to switch; esc keeps it)',
+            options: (['on', 'off', 'user'] as SystemPromptMode[]).map((m) => ({ label: `${current === m ? '●' : '○'} ${m}`, hint: m === 'on' ? "tessera's built-in prompt" : m === 'off' ? 'only the environment data' : `your own file: ${USER_SYSTEM_PROMPT}` })),
+            select: async (i) => {
+              const next = (['on', 'off', 'user'] as SystemPromptMode[])[i]!;
+              app.config.builtinPrompt = next;
+              await saveGlobalSetting('builtinPrompt', next);
+              await app.reloadInstructions();
+              const exists = await readFile(USER_SYSTEM_PROMPT, 'utf8').then(() => true, () => false);
+              const line = next === 'user'
+                ? exists ? `System prompt: your own file (${USER_SYSTEM_PROMPT}), sent as the whole system prompt.` : `System prompt: "user" set, but ${USER_SYSTEM_PROMPT} does not exist yet — the built-in prompt stays until you create it.`
+                : next === 'on' ? 'System prompt: the built-in one (persona and working rules, plus TESSERA.md/AGENTS.md/CLAUDE.md). Saved as the default.' : 'System prompt: off — no built-in rules and no instruction files; only environment data. Saved as the default.';
+              return { output: `${line} Applies from your next message.`, choose: (await runCommand(app, '/system-prompt')).choose };
+            },
+          },
+        };
+      }
+      const next: SystemPromptMode = arg as SystemPromptMode;
       app.config.builtinPrompt = next;
       await saveGlobalSetting('builtinPrompt', next);
       await app.reloadInstructions(); // applies from the next request
@@ -691,8 +816,8 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
   },
   {
     name: 'memo',
-    description: 'save a note for this session: /memo <text> · list: /memo · remove: /memo remove <n> (rides every prompt)',
-    argHint: '[<text> | remove <n>]',
+    description: 'session memories that ride every prompt: /memo <text> saves; bare lists and removes in the picker',
+    argHint: '[<text>]',
     async run(app, arg) {
       const list = () => app.memos().map((m, i) => `  ${i + 1}. ${m.replace(/\n/g, ' ')}`);
       const removal = /^remove\s+(\d+)$/i.exec(arg.trim());
@@ -701,12 +826,24 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
         const left = app.memos();
         return { output: left.length ? `Removed. ${left.length} left:\n${list().join('\n')}` : 'Removed. No memos left.' };
       }
-      if (arg.trim()) {
-        await app.addMemo(arg.trim());
-        return { output: `Memorized for this session (rides every prompt):\n  ${app.memos().length}. ${arg.trim().replace(/\n/g, ' ')}` };
-      }
       const memos = app.memos();
-      return { output: memos.length ? `Session memories (${memos.length}):\n${list().join('\n')}\n\nRemove: /memo remove <n>` : 'No memos in this session yet. Save one: /memo <text>' };
+      if (!arg.trim()) {
+        if (!memos.length) return { output: 'No memos in this session yet. Save one: /memo <text>' };
+        return {
+          output: `Session memories (${memos.length}):\n${list().join('\n')}`,
+          choose: {
+            title: 'Memories (select removes it; esc when done)',
+            options: memos.map((m, i) => ({ label: `Remove ${i + 1}: ${m.replace(/\n/g, ' ').slice(0, 70)}` })),
+            async select(i) {
+              await app.removeMemo(i);
+              const left = app.memos();
+              return { output: left.length ? `Removed. ${left.length} left:\n${list().join('\n')}` : 'Removed. No memos left.', choose: (await runCommand(app, '/memo')).choose };
+            },
+          },
+        };
+      }
+      await app.addMemo(arg.trim());
+      return { output: `Memorized for this session (rides every prompt):\n  ${app.memos().length}. ${arg.trim().replace(/\n/g, ' ')}` };
     },
   },
   {
@@ -760,12 +897,27 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
     },
   },
   {
-    name: 'logout',
-    description: 'remove a saved key or subscription for a provider',
+    name: 'forget',
+    description: 'remove a saved key or subscription: bare picks the provider; /forget <provider> forgets it',
     argHint: '[provider]',
     async run(app, arg) {
       const id = arg.trim();
-      if (!id) return { output: `Usage: /logout <provider> — e.g. /logout ${OAUTH_FLOWS[0]!.id}` };
+      const saved = Object.entries(app.config.providers).filter(([, v]) => v.apiKey || v.oauth).map(([k]) => k);
+      if (!id) {
+        if (!saved.length) return { output: 'Nothing saved yet. /auth or /login stores keys and subscriptions.' };
+        return {
+          choose: {
+            title: 'Forget saved credentials (esc keeps them)',
+            options: saved.map((pid) => ({ label: pid, hint: providerDef(pid)?.name ?? pid })),
+            async select(i) {
+              const pid = saved[i]!;
+              const had = await forgetProvider(app.config, pid);
+              app.invalidateModels();
+              return { output: had ? `Removed the saved credentials for ${pid}. It is usable again once you /auth or /login it.` : `Nothing saved for ${pid}.` };
+            },
+          },
+        };
+      }
       const had = await forgetProvider(app.config, id);
       if (!had) return { output: `Nothing saved for ${id}.` };
       app.invalidateModels();
@@ -800,36 +952,52 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
     },
   },
   {
-    name: 'account',
-    description: 'sign in with your AI Chat account: settings travel between machines (login · push · pull · logout)',
-    argHint: '[login [server] | push | pull | logout]',
+    name: 'sync',
+    description: 'your AI Chat account: settings travel between machines — bare picks: sign in, push, pull, sign out',
     async run(app, arg) {
       const [sub = '', extra = ''] = arg.trim().split(/\s+/);
       const a = app.config.account;
       if (!sub) {
         const status = accountStatus(a);
+        const output = status
+          ? `Signed in: ${status}\nTravels with the account: ${SYNC_KEYS.join(', ')} — plus everything secret (keys, providers, mcp, account tokens), encrypted with your passphrase\nNever synced: hooks (they run commands on this machine).`
+          : [
+              'Not signed in. Signing in binds your settings to your AI Chat account.',
+              'Without it everything works exactly as now — local config.json only.',
+            ].join('\n');
         return {
-          output: status
-            ? `Signed in: ${status}\nTravels with the account: ${SYNC_KEYS.join(', ')} — plus everything secret (keys, providers, mcp, account tokens), encrypted with your passphrase\nNever synced: hooks (they run commands on this machine).\nCommands: /account push · /account pull · /account logout`
-            : [
-                'Not signed in. /account login <server> binds your settings to your AI Chat account:',
-                '  /account login https://your-domain   (or http://127.0.0.1:8000 locally)',
-                'Without it everything works exactly as now — local config.json only.',
-              ].join('\n'),
+          output,
+          choose: {
+            title: 'Account sync',
+            options: [
+              { label: 'Sign in…', hint: a?.server ?? 'browser sign-in; the server is saved' },
+              { label: 'Sign in to a specific server…', hint: 'type the URL after sync login' },
+              ...(status ? [
+                { label: 'Push settings to the account', hint: `${Object.keys(pickSyncable(app.config)).length} settings; secrets encrypted` },
+                { label: 'Pull settings from the account', hint: 'the server\'s settings replace yours (a backup is kept)' },
+                { label: 'Sign out on this machine', hint: 'the settings stay on the server' },
+              ] : []),
+            ],
+            async select(i) {
+              if (i === 0) return runCommand(app, '/sync login');
+              if (i === 1) return { input: 'sync login ', output: 'Type the server URL after "sync login" and press enter (https://… or http://127.0.0.1:8000).' };
+              return runCommand(app, `/sync ${['', '', 'push', 'pull', 'logout'][i]}`);
+            },
+          },
         };
       }
       if (sub === 'login') {
         const server = normalizeServer(extra || a?.server || 'http://127.0.0.1:8000');
-        if (!/^https?:\/\//.test(server)) return { output: 'The server needs http(s):// — e.g. /account login https://your-domain or http://127.0.0.1:8000.' };
+        if (!/^https?:\/\//.test(server)) return { output: 'The server needs http(s):// — e.g. /sync login https://your-domain or http://127.0.0.1:8000.' };
         try {
           const account = await loginAccount(server);
           await saveAccount(app.config, account);
           return {
-            output: `Signed in as ${account.user?.email ?? account.user?.name ?? account.server} (${account.server}).\nThen: /account push sends these settings · /account pull takes the server's.`,
+            output: `Signed in as ${account.user?.email ?? account.user?.name ?? account.server} (${account.server}).\nThen: /sync push sends these settings · /sync pull takes the server's.`,
           };
         } catch (e) {
           return {
-            output: `Sign-in failed: ${(e as Error).message}\nOne-time setup if Google showed redirect_uri_mismatch: add http://127.0.0.1:${ACCOUNT_PORT}/callback as a redirect URI of the OAuth client, then /account login again.`,
+            output: `Sign-in failed: ${(e as Error).message}\nOne-time setup if Google showed redirect_uri_mismatch: add http://127.0.0.1:${ACCOUNT_PORT}/callback as a redirect URI of the OAuth client, then /sync login again.`,
           };
         }
       }
@@ -837,11 +1005,11 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
         const had = await forgetAccount(app.config);
         return { output: had ? 'Signed out on this machine. The settings stay on the server.' : 'Not signed in.' };
       }
-      if (sub !== 'push' && sub !== 'pull') return { output: 'Usage: /account [login [server] | push | pull | logout]' };
-      if (!a?.accessToken) return { output: 'Not signed in — run /account login <server> first.' };
+      if (sub !== 'push' && sub !== 'pull') return { output: 'Usage: /sync (bare opens the picker) · /sync login <server> · /sync push | pull | logout' };
+      if (!a?.accessToken) return { output: 'Not signed in — run /sync login first.' };
       // A session close to expiry renews first (same silent policy as provider tokens).
       const acc = accountRefreshDue(a) ? (await refreshAccount(a)) ?? a : a;
-      if (accountRefreshDue(acc)) return { output: 'The session could not be renewed — run /account login again.' };
+      if (accountRefreshDue(acc)) return { output: 'The session could not be renewed — run /sync login again.' };
       /** The masked passphrase box: the output line explains, the box collects, `run` continues the operation. */
       const secretBox = (output: string, title: string, run: (secret: string) => Promise<CommandResult>): CommandResult => ({
         output,
@@ -1000,7 +1168,7 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
   },
   {
     name: 'sessions',
-    description: 'list sessions in this directory; delete one with /sessions remove <n>',
+    description: 'sessions of this directory: bare lists them; open or delete one in the picker',
     async run(app, arg) {
       const pruned = await app.pruneSessions(); // apply the retention window first, so the list is the truth
       const list = (await SessionStore.list(app.ctx.cwd)).slice(0, 15);
@@ -1008,20 +1176,32 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       if (removal) {
         const i = Number(removal[1]) - 1;
         const target = list[i];
-        if (!target) return { output: `No session ${removal[1]}. Usage: /sessions remove <n> — see the numbers in /sessions.` };
+        if (!target) return { output: `No session ${removal[1]}. Run /sessions and pick "Delete"` };
         if (target.id === app.agent.sessionId) return { output: 'That is the session you are in; it cannot be removed. (/new starts a fresh one.)' };
         await SessionStore.remove(app.ctx.cwd, target.id);
         return { output: `Removed ${target.id.slice(0, 8)}${target.title ? ` "${target.title}"` : ''} (${target.messages} msgs).` };
       }
       const lines = list.map((s, i) => `${s.id === app.agent.sessionId ? '●' : ' '}${String(i + 1).padStart(2)}. ${s.id.slice(0, 8)}  ${ago(s.updatedAt).padEnd(9)} ${String(s.messages).padStart(4)} msgs  ${s.title}`);
+      const output = [
+        pruned.length ? `Deleted ${pruned.length} session(s) past the retention window ("sessionRetentionDays" in config; 0 keeps everything).` : '',
+        lines.join('\n') || 'No sessions.',
+      ].filter(Boolean).join('\n');
+      if (!list.length) return { output };
       return {
-        output: [
-          pruned.length ? `Deleted ${pruned.length} session(s) past the retention window ("sessionRetentionDays" in config; 0 keeps everything).` : '',
-          lines.join('\n') || 'No sessions.',
-          list.length ? 'Remove one: /sessions remove <n>' : '',
-        ]
-          .filter(Boolean)
-          .join('\n'),
+        output,
+        choose: {
+          title: 'Sessions of this directory',
+          options: [
+            ...list.map((s) => ({ label: `Open ${s.id.slice(0, 8)}${s.title ? ` — ${s.title}` : ''}`, hint: `${ago(s.updatedAt)} · ${s.messages} msgs${s.id === app.agent.sessionId ? ' · current' : ''}` })),
+            ...list.filter((s) => s.id !== app.agent.sessionId).map((s) => ({ label: `Delete ${s.id.slice(0, 8)}${s.title ? ` — ${s.title}` : ''}`, hint: 'removes its file (and snapshots) from this machine' })),
+          ],
+          async select(i) {
+            if (i < list.length) return runCommand(app, `/resume ${list[i]!.id}`);
+            const target = list.filter((s) => s.id !== app.agent.sessionId)[i - list.length]!;
+            await SessionStore.remove(app.ctx.cwd, target.id);
+            return { output: `Removed ${target.id.slice(0, 8)}${target.title ? ` "${target.title}"` : ''} (${target.messages} msgs).`, choose: (await runCommand(app, '/sessions')).choose };
+          },
+        },
       };
     },
   },
@@ -1155,48 +1335,56 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
   },
   {
     name: 'mcp',
-    description: 'show MCP server status; reload: re-read the config and reconnect; on/off: enable/disable — with no name, all servers',
-    argHint: '[reload | on|off [server]]',
+    description: 'MCP servers: bare lists them and toggles (checkbox); /mcp <server> toggles one; reload is in the picker',
+    argHint: '[server]',
     async run(app, arg) {
-      const [verb = '', target = ''] = arg.trim().toLowerCase().split(/\s+/);
+      const servers: Record<string, McpServerConfig> = { ...(app.config.mcpServersAll ?? {}), ...app.config.mcpServers };
+      const names = Object.keys(servers);
+      if (!names.length) return { output: 'No MCP servers configured. Add "mcpServers" to .tessera/settings.json or ~/.tessera-code/config.json.' };
+      const [verb = '', rest = ''] = arg.trim().toLowerCase().split(/\s+/);
       if (verb === 'on' || verb === 'off') {
-        // The full record (mcpServersAll keeps "enabled": false entries) — otherwise turning everything off
-        // would empty the list and leave nothing to turn back on.
-        const servers: Record<string, McpServerConfig> = { ...(app.config.mcpServersAll ?? {}), ...app.config.mcpServers };
-        const names = Object.keys(servers);
-        if (!names.length) return { output: 'No MCP servers configured. Add "mcpServers" to .tessera/settings.json or ~/.tessera-code/config.json.' };
-        if (target && !names.includes(target)) return { output: `No MCP server "${target}". Configured: ${names.join(', ')}` };
-        // Saved globally (like "skills"), so the choice survives sessions; then reconnected at once, like /mcp reload.
-        const affected = target ? [target] : names;
-        for (const name of affected) servers[name] = { ...servers[name]!, enabled: verb === 'on' };
-        await saveGlobalSetting('mcpServers', servers);
-        app.config.mcpServersAll = servers;
-        app.config.mcpServers = Object.fromEntries(Object.entries(servers).filter(([, s]) => s.enabled !== false));
-        const status = await app.reloadMcp();
-        const lines = [
-          `${verb === 'on' ? 'Enabled' : 'Disabled'} ${affected.length === 1 ? `MCP server "${affected[0]}"` : `all ${affected.length} MCP servers`}. Saved to ~/.tessera-code/config.json.`,
-          ...status.map((s) => (s.ok ? `● ${s.name}: ${s.tools.length} tools` : `✗ ${s.name}: ${s.error}`)),
-        ];
-        return { output: lines.join('\n') };
+        // Muscle-memory compat: /mcp on|off [server] — the picker is the primary interface.
+        if (rest && !names.includes(rest)) return { output: `No MCP server "${rest}". Configured: ${names.join(', ')}` };
+        return mcpSwitch(app, rest ? [rest] : names, verb === 'on');
       }
-      if (verb && verb !== 'reload') return { output: 'Usage: /mcp · /mcp reload · /mcp on [server] · /mcp off [server]' };
-      const status = verb === 'reload' ? await app.reloadMcp() : (await app.mcpReady, app.mcpStatus);
-      if (!status.length) return { output: 'No MCP servers configured. Add "mcpServers" to .tessera/settings.json or ~/.tessera-code/config.json, then /mcp reload.' };
-      const lines = status.map((s) => (s.ok ? `● ${s.name}: ${s.tools.length} tools (${s.tools.join(', ')})` : `✗ ${s.name}: ${s.error}`));
-      if (verb === 'reload') lines.unshift(`Reloaded MCP servers: ${status.filter((s) => s.ok).length}/${status.length} connected. Their tools are available from the next message.`);
-      // Servers turned off in config ("enabled": false) are filtered out by loadConfig; list them so /mcp on knows.
-      const offNames = Object.entries(app.config.mcpServersAll ?? {})
-        .filter(([, s]) => s.enabled === false)
-        .filter(([name]) => !status.some((s) => s.name === name))
-        .map(([name]) => `○ ${name}: off (/mcp on ${name})`);
-      if (offNames.length) lines.push('', ...offNames);
-      return { output: lines.join('\n') };
+      if (verb === 'reload') {
+        const st = await app.reloadMcp();
+        return { output: `Reloaded MCP servers: ${st.filter((s) => s.ok).length}/${st.length} connected.\n${st.map((s) => (s.ok ? `● ${s.name}: ${s.tools.length} tools` : `✗ ${s.name}: ${s.error}`)).join('\n')}` };
+      }
+      if (verb && verb !== 'list' && !names.includes(verb)) return { output: `No MCP server "${verb}". Configured: ${names.join(', ')}` };
+      if (verb) return mcpSwitch(app, [verb], servers[verb]!.enabled === false);
+      const status = (await app.mcpReady, app.mcpStatus);
+      const output = mcpLines(app, status, servers);
+      return {
+        output,
+        choose: {
+          title: 'MCP servers (select toggles it; esc when done)',
+          options: [
+            { label: '↻ Reload all', hint: 're-read the config files and reconnect' },
+            ...names.map((name) => {
+              const live = status.find((s) => s.name === name);
+              const off = servers[name]!.enabled === false;
+              return { label: `${off ? '○' : live?.ok ? '●' : '◌'} ${name}`, hint: off ? 'off — turn on' : live ? (live.ok ? `${live.tools.length} tools — turn off` : live.error) : 'connecting…' };
+            }),
+          ],
+          async select(i) {
+            if (i === 0) {
+              const st = await app.reloadMcp();
+              const again = await runCommand(app, '/mcp');
+              return { output: `Reloaded MCP servers: ${st.filter((s) => s.ok).length}/${st.length} connected.\n${st.map((s) => (s.ok ? `● ${s.name}: ${s.tools.length} tools` : `✗ ${s.name}: ${s.error}`)).join('\n')}`, choose: again.choose };
+            }
+            const name = names[i - 1]!;
+            const turningOn = servers[name]!.enabled === false;
+            const r = await mcpSwitch(app, [name], turningOn);
+            const again = await runCommand(app, '/mcp');
+            return { ...r, choose: again.choose };
+          },
+        },
+      };
     },
-    async suggest() {
+    async suggest(app) {
       return [
-        { value: 'reload', hint: 're-read config.json / .tessera/settings.json and reconnect' },
-        { value: 'on', hint: 'enable a server (no name: all)' },
-        { value: 'off', hint: 'disable a server (no name: all)' },
+        ...Object.keys({ ...(app.config.mcpServersAll ?? {}), ...app.config.mcpServers }).map((name) => ({ value: name, hint: 'toggle on/off' })),
       ];
     },
   },
@@ -1318,7 +1506,7 @@ export async function loadCommands(cwd: string, skills: Skill[] = []): Promise<S
 }
 
 /** Bare commands whose own no-argument behavior stays: /resume and /agents already open their own picker. */
-const BARE_HAS_BEHAVIOR = new Set(['resume', 'agents', 'system-prompt', 'mcp']); // bare prints the status
+const BARE_HAS_BEHAVIOR = new Set(['resume', 'agents', 'system-prompt', 'mcp', 'sync', 'sessions', 'memo', 'changelog', 'skills', 'rule', 'forget']); // bare runs its own picker/status
 /** Commands whose picker select honors the ctrl+s "save as the default" flag. */
 const SAVABLE = new Set(['model', 'think']);
 

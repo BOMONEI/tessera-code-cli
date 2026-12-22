@@ -80,7 +80,7 @@ describe('system prompt', () => {
   });
 });
 
-describe('/prompt', () => {
+describe('/rule', () => {
   function fakeApp(cwd = project()) {
     let reloads = 0;
     const app = { ctx: { cwd }, listSkills: async () => [], reloadInstructions: async () => void reloads++ };
@@ -89,19 +89,19 @@ describe('/prompt', () => {
 
   it('adds to the chosen scope and reloads the instructions', async () => {
     const { app, cwd, reloads } = fakeApp();
-    expect((await runCommand(app, '/prompt global Always use pnpm')).output).toMatch(/~\/\.tessera-code\/TESSERA\.md as g1/);
-    expect((await runCommand(app, '/prompt project Run make lint first')).output).toMatch(/\.tessera\/TESSERA\.md as p1/);
+    expect((await runCommand(app, '/rule global Always use pnpm')).output).toMatch(/~\/\.tessera-code\/TESSERA\.md as g1/);
+    expect((await runCommand(app, '/rule project Run make lint first')).output).toMatch(/\.tessera\/TESSERA\.md as p1/);
     expect(await listPrompts(GLOBAL_INSTRUCTIONS)).toEqual(['Always use pnpm']);
     expect(await listPrompts(promptFile('project', cwd))).toEqual(['Run make lint first']);
     expect(reloads()).toBe(2);
-    const listing = (await runCommand(app, '/prompt')).output!;
+    const listing = (await runCommand(app, '/rule')).output!;
     expect(listing).toContain('g1. Always use pnpm');
     expect(listing).toContain('p1. Run make lint first');
   });
 
   it('asks for the scope when none is given', async () => {
     const { app, cwd } = fakeApp();
-    const r = await runCommand(app, '/prompt Prefer small functions');
+    const r = await runCommand(app, '/rule Prefer small functions');
     expect(r.choose?.options.map((o) => o.label)).toEqual(['Every project (global)', 'This project only']);
     await r.choose!.select(1);
     expect(await listPrompts(promptFile('project', cwd))).toEqual(['Prefer small functions']);
@@ -110,12 +110,12 @@ describe('/prompt', () => {
 
   it('removes by key, and explains its usage', async () => {
     const { app } = fakeApp();
-    await runCommand(app, '/prompt global first');
-    await runCommand(app, '/prompt global second');
-    expect((await runCommand(app, '/prompt remove g1')).output).toBe('Removed from ~/.tessera-code/TESSERA.md: first');
+    await runCommand(app, '/rule global first');
+    await runCommand(app, '/rule global second');
+    expect((await runCommand(app, '/rule g1')).output).toBe('Removed from ~/.tessera-code/TESSERA.md: first');
     expect(await listPrompts(GLOBAL_INSTRUCTIONS)).toEqual(['second']);
-    expect((await runCommand(app, '/prompt project')).output).toMatch(/^Usage/);
-    await expect(runCommand(app, '/prompt remove p9')).rejects.toThrow(/no prompt 9/);
+    expect((await runCommand(app, '/rule project')).output).toMatch(/^Usage/);
+    await expect(runCommand(app, '/rule p9')).rejects.toThrow(/no prompt 9/);
   });
 });
 
@@ -196,9 +196,12 @@ describe('/system-prompt: on | off | user', () => {
     expect(config.builtinPrompt).toBe('off');
     expect(off.output).toMatch(/off/);
     expect(reloads()).toBe(1);
-    const bare = await runCommand(app, '/system-prompt'); // bare toggles off -> on
+    const bare = await runCommand(app, '/system-prompt'); // bare opens the picker (current mode marked)
+    expect(config.builtinPrompt).toBe('off'); // nothing changes until a row is selected
+    expect(bare.choose!.options.map((o) => o.label)).toEqual(['○ on', '● off', '○ user']);
+    const back = await bare.choose!.select(0); // picking "on" switches, saves and reloads
     expect(config.builtinPrompt).toBe('on');
-    expect(bare.output).toMatch(/built-in/);
+    expect(back.output).toMatch(/built-in/);
     expect(reloads()).toBe(2);
   });
 

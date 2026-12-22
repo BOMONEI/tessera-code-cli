@@ -90,7 +90,7 @@ All JSON. Every `/api` route except pairing needs `Authorization: Bearer <id>.<s
 | POST | `/api/sessions/:id/choose` | `{id, index}` | `{ok}` |
 | POST | `/api/sessions/:id/close` | | closes the session (it stays saved) |
 
-`:id` is the daemon's handle for a session, which stays the same across `/clear`, `/new` and `/resume` (the stored
+`:id` is the daemon's handle for a session, which stays the same across `/new` and `/resume` (the stored
 session id is `SessionState.session`).
 
 Events (`RemoteEvent.kind`): `state`, `reset`, `user`, `text`, `reasoning`, `tool`, `tool-result`, `diff`, `markdown`,
@@ -124,7 +124,7 @@ the boundary; everything below keeps that boundary tight and keeps the computer'
 | XSS through model output | Markdown rendered with raw HTML escaped, links only `http(s):`/`mailto:`, images as text; everything else via `textContent`; CSP `default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self' data:` |
 | Opening sessions anywhere | `remote.roots` (realpath, symlinks resolved); default the directory `serve` started in, with a warning when that is `~` or `/` |
 | Escalating permissions | `dangerous` falls back to `bypass`; `/mode` switches only the session and only to `default`/`acceptEdits`/`plan`; permission answers at most `allow-session` (no rules saved), sensitive ones `allow-once` |
-| Changing the computer's setup | Refused remotely: `/auth`, `/prompt`, `/providers`, `/permissions`, `/agents`, `/copy`, `/command`, `/exit`, `/skill new\|install\|remove`, `/mcp reload` |
+| Changing the computer's setup | Refused remotely: `/auth`, `/rule`, `/providers`, `/permissions`, `/agents`, `/copy`, `/keys`, `/exit`, `/skills` (install/create/remove), `/mcp reload` |
 | Untrusted project settings | `confirmTrust` answers no: hooks and MCP servers run only if trusted at the computer before |
 | Secrets in the record | `/auth <key>` is stored redacted; blocked-command errors never echo arguments |
 | Resource exhaustion | 8 open sessions, 32 open streams, 1 MB request bodies, tool output cut at 20,000 characters for display |

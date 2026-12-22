@@ -86,7 +86,7 @@ describe('loading a skill', () => {
     const cmds = await loadCommands(tmp('cwd'), [mk('pdf'), mk('help')]);
     const pdf = cmds.find((c) => c.name === 'pdf')!;
     expect((await pdf.run({} as never, 'merge a.pdf b.pdf')).prompt).toMatch(/PDF steps[\s\S]*## Arguments\nmerge a\.pdf b\.pdf/);
-    expect(cmds.find((c) => c.name === 'help')!.description).toBe('list commands');
+    expect(cmds.find((c) => c.name === 'help')!.description).toBe('list commands, grouped');
   });
 });
 
@@ -134,7 +134,7 @@ describe('project trust', () => {
   });
 });
 
-describe('/skill on|off (per-skill switches)', () => {
+describe('/skills on|off (per-skill switches)', () => {
   it('hides a turned-off skill from discovery-based listings and brings it back on', async () => {
     const cwd = tmp('proj');
     skill(join(HOME_DIR, 'skills'), 'alpha', 'name: alpha\ndescription: a');
@@ -148,12 +148,12 @@ describe('/skill on|off (per-skill switches)', () => {
       listSkills: () => import('../src/skills.js').then(({ discoverSkills }) => discoverSkills({ home: HOME_DIR, cwd, projectTrusted: false }).then((l) => l.filter((s) => config.skills?.[s.name] !== false))),
       reloadInstructions: async () => {},
     } as never;
-    await runCommand(app, '/skill off alpha');
+    await runCommand(app, '/skills off alpha');
     expect(config.skills).toEqual({ alpha: false });
     const names = (await (app as { listSkills: () => Promise<Array<{ name: string }>> }).listSkills()).map((s) => s.name);
     expect(names).toContain('beta');
     expect(names).not.toContain('alpha'); // alpha is invisible to the agent (real ~/.claude skills may also appear)
-    await runCommand(app, '/skill on alpha');
+    await runCommand(app, '/skills on alpha');
     expect(config.skills).toEqual({});
         const back = (await (app as { listSkills: () => Promise<Array<{ name: string }>> }).listSkills()).map((s) => s.name);
     expect(back).toContain('alpha');
@@ -163,10 +163,10 @@ describe('/skill on|off (per-skill switches)', () => {
   it('says so for an unknown skill name', async () => {
     const { runCommand } = await import('../src/commands.js');
     const app = { ctx: { cwd: tmp('x') }, config: { skills: {} }, projectTrusted: false, listSkills: async () => [], reloadInstructions: async () => {} } as never;
-    expect((await runCommand(app, '/skill off nope')).output).toMatch(/No skill "nope"/);
+    expect((await runCommand(app, '/skills off nope')).output).toMatch(/No skill "nope"/);
   });
 
-  it('/skills marks off ones and /skill off rejects an unknown name', async () => {
+  it('/skills marks off ones and rejects an unknown name', async () => {
     const cwd = tmp('proj2');
     skill(join(HOME_DIR, 'skills'), 'alpha', 'name: alpha\ndescription: a');
     const { runCommand } = await import('../src/commands.js');
@@ -178,7 +178,7 @@ describe('/skill on|off (per-skill switches)', () => {
       listSkills: () => import('../src/skills.js').then(({ discoverSkills }) => discoverSkills({ home: HOME_DIR, cwd, projectTrusted: false })),
       reloadInstructions: async () => {},
     } as never;
-    await runCommand(app, '/skill off alpha');
+    await runCommand(app, '/skills off alpha');
     const listing = (await runCommand(app, '/skills')).output!;
     expect(listing).toContain('(off)');
     expect(listing).toContain('alpha');

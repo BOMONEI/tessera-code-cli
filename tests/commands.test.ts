@@ -200,7 +200,7 @@ describe('/sessions', async () => {
   });
 });
 
-describe('/login and /logout', () => {
+describe('/login and /forget', () => {
   const loginApp = () => {
     const invalidated: string[] = [];
     const a = {
@@ -230,14 +230,14 @@ describe('/login and /logout', () => {
     expect(invalidated).toEqual(['x']); // the cached clients must drop the old key
   });
 
-  it('/logout removes the credentials', async () => {
+  it('/forget removes the credentials', async () => {
     const { a, config, invalidated } = loginApp();
     config.providers.anthropic = { oauth: { accessToken: 't', expiresAt: 1 } };
-    const r = await runCommand(a, '/logout anthropic');
+    const r = await runCommand(a, '/forget anthropic');
     expect(r.output).toContain('Removed the saved credentials for anthropic');
     expect(config.providers.anthropic).toBeUndefined();
     expect(invalidated).toEqual(['x']);
-    expect((await runCommand(a, '/logout anthropic')).output).toContain('Nothing saved');
+    expect((await runCommand(a, '/forget anthropic')).output).toContain('Nothing saved');
   });
 });
 
@@ -295,43 +295,43 @@ describe('/update', () => {
   });
 });
 
-describe('/account', () => {
+describe('/sync', () => {
   const signedIn = {
     ...app,
     config: { ...app.config, account: { server: 'http://s', accessToken: 'at', user: { email: 'me@x.y' }, syncedAt: Date.now() - 3_600_000 } },
   } as unknown as App;
 
   it('describes both states', async () => {
-    const off = await runCommand(app, '/account');
+    const off = await runCommand(app, '/sync');
     expect(off.output).toMatch(/Not signed in/);
     expect(off.output).toMatch(/local config\.json only/);
-    const on = await runCommand(signedIn, '/account');
+    const on = await runCommand(signedIn, '/sync');
     expect(on.output).toMatch(/me@x\.y · http:\/\/s/);
     expect(on.output).toMatch(/Never synced: hooks/);
     expect(on.output).toMatch(/encrypted with your passphrase/);
   });
 
   it('wants a server that looks like one', async () => {
-    const r = await runCommand(app, '/account login not-a-url');
+    const r = await runCommand(app, '/sync login not-a-url');
     expect(r.output).toMatch(/http\(s\):\/\//);
     expect(r.output).not.toMatch(/Signed in/);
   });
 
   it('signs in and says what to do next', async () => {
-    const r = await runCommand(app, '/account login http://backend.test/');
+    const r = await runCommand(app, '/sync login http://backend.test/');
     expect(r.output).toMatch(/Signed in as me@x\.y \(http:\/\/backend\.test\)/);
-    expect(r.output).toMatch(/\/account push/);
+    expect(r.output).toMatch(/\/sync push/);
   });
 
   it('pushes the whitelist', async () => {
-    const r = await runCommand(signedIn, '/account push');
+    const r = await runCommand(signedIn, '/sync push');
     expect(r.output).toMatch(/Pushed 1 settings to http:\/\/s/);
     expect(r.output).toMatch(/stay local/);
   });
 
   it('opens the passphrase box when this machine holds secrets', async () => {
     const withSecrets = { ...signedIn, config: { ...signedIn.config, providers: { x: { apiKey: 'k' } } } } as unknown as App;
-    const r = await runCommand(withSecrets, '/account push');
+    const r = await runCommand(withSecrets, '/sync push');
     expect(r.output).toMatch(/encrypted before they leave/);
     expect(r.keyPrompt?.title).toMatch(/Sync passphrase/);
     const applied = await r.keyPrompt!.run('a-long-passphrase');
@@ -341,7 +341,7 @@ describe('/account', () => {
 
   it('refuses a short passphrase without pushing', async () => {
     const withSecrets = { ...signedIn, config: { ...signedIn.config, providers: { x: { apiKey: 'k' } } } } as unknown as App;
-    const r = await runCommand(withSecrets, '/account push');
+    const r = await runCommand(withSecrets, '/sync push');
     const applied = await r.keyPrompt!.run('short');
     expect(applied.output).toMatch(/at least 8 characters/);
     expect(applied.output).not.toMatch(/Pushed/);
@@ -349,7 +349,7 @@ describe('/account', () => {
 
   it('opens the passphrase box when the server sent encrypted secrets', async () => {
     vi.mocked(pullSettings).mockResolvedValueOnce({ model: 'm2', secrets: { v: 1 } });
-    const r = await runCommand(signedIn, '/account pull');
+    const r = await runCommand(signedIn, '/sync pull');
     expect(r.output).toMatch(/encrypted secrets/);
     expect(r.keyPrompt?.title).toMatch(/Sync passphrase/);
     const applied = await r.keyPrompt!.run('the-passphrase');
@@ -359,7 +359,7 @@ describe('/account', () => {
   });
 
   it('pulls, applies the changed keys and shows the backup', async () => {
-    const r = await runCommand(signedIn, '/account pull');
+    const r = await runCommand(signedIn, '/sync pull');
     expect(r.output).toMatch(/Pulled settings from http:\/\/s/);
     expect(r.output).toMatch(/Changed: model/);
     expect(r.output).toMatch(/backup: \/tmp\/config\.json\.bak/);
@@ -367,18 +367,18 @@ describe('/account', () => {
   });
 
   it('logs out', async () => {
-    const r = await runCommand(signedIn, '/account logout');
+    const r = await runCommand(signedIn, '/sync logout');
     expect(r.output).toMatch(/Signed out on this machine/);
   });
 
   it('points push and pull at a login when signed out', async () => {
-    const r = await runCommand(app, '/account push');
+    const r = await runCommand(app, '/sync push');
     expect(r.output).toMatch(/Not signed in/);
   });
 
   it('shows usage for anything else', async () => {
-    const r = await runCommand(app, '/account nope');
-    expect(r.output).toMatch(/Usage: \/account/);
+    const r = await runCommand(app, '/sync nope');
+    expect(r.output).toMatch(/Usage: \/sync/);
   });
 });
 

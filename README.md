@@ -132,16 +132,16 @@ Slash commands:
 |---|---|
 | `/resume [id]` · `/sessions` · `/rename <title>` · `/fork` | session list/picker, title, copy the session and continue in the copy |
 | `/undo` · `/rewind` · `/diff` | undo the last turn (files + messages), go back to any earlier prompt (code, conversation or both), show this session's file changes |
-| `/new` (`/clear`) · `/compact [focus]` · `/context` | new session, summarize now, context usage |
+| `/new` · `/compact [focus]` · `/context` | new session, summarize now, context usage |
 | `/copy [n]` | copy the last response or one of its code blocks (pbcopy / wl-copy / xclip, OSC 52 over SSH) |
-| `/model` · `/models` · `/think` · `/mode` | model (ZDR only), reasoning, permission mode |
+| `/model [id]` · `/think` · `/mode` | model (ZDR only), reasoning, permission mode |
 | `/permissions` · `/cost` · `/mcp` · `/doctor` · `/init` · `/help` · `/exit` | allow rules, spend, MCP status, environment check, TESSERA.md |
 | `/auth [key]` | register the OpenCode Go API key (verified, saved to `~/.tessera-code/config.json`); without a key, show the one in use |
-| `/skills` · `/skill install\|new\|remove` · `/<skill> [task]` | list, add or run skills (see Skills) |
+| `/skills` · `/<skill> [task]` | list, toggle, add or run skills (see Skills) |
 | `/providers` · `/auth <provider> <key>` · `/model <provider>/<model>` | connect and use other model providers (see Other providers) |
 | `/agents [single\|subagents\|multi]` | single agent, subagents or parallel subagents (saved to config.json) |
-| `/prompt [global\|project <text> \| remove g1]` | add your own instructions for every project or this project (see Configuration) |
-| `/command` | keyboard shortcuts and what the bottom bar shows (`path ⎇ branch · ctx ▕██░░▏ · 5h ▕█░░░▏` / `model · thinking level · mode · mcp connected/configured`) |
+| `/rule [<text> \| g1]` | your own instruction snippets (see Configuration) |
+| `/keys` | keyboard shortcuts and what the bottom bar shows (`path ⎇ branch · ctx ▕██░░▏ · 5h ▕█░░░▏` / `model · thinking level · mode · mcp connected/configured`) |
 
 Markdown commands from `~/.tessera-code/commands/*.md` and `.tessera/commands/*.md` are added too (`$ARGUMENTS` is substituted).
 
@@ -203,7 +203,7 @@ OpenCode Go is the default. Other providers are added with a key and used as `<p
 /model ollama/qwen3:8b      # local servers need no key
 ```
 
-`/providers` lists them with their state; `/models` lists every model you can pick now. Supported: OpenAI,
+`/providers` lists them with their state; ``/model` lists every model you can pick now (bare opens the picker). Supported: OpenAI,
 Anthropic (Claude), OpenRouter, Command Code, Google Gemini, xAI, DeepSeek, Mistral, Cohere, Groq, Cerebras, Together,
 Fireworks, DeepInfra, Perplexity, Moonshot (Kimi), Z.ai (GLM), Alibaba (Qwen), NVIDIA NIM, Hugging Face, Baseten,
 OpenCode Zen, and locally Ollama and LM Studio. Model lists, limits and prices come from models.dev. A key can also come
@@ -256,9 +256,9 @@ loads a skill with its `skill` tool when a task fits; `/<name> [task]` runs one 
 | `.claude/skills/<name>/` | this project's Claude skills (trusted projects) |
 | `~/.claude/skills/<name>/` | your Claude skills |
 
-On a name clash the first in this order wins. `/skills` lists them; `/skill install <git URL|folder> [global|project]`
+On a name clash the first in this order wins. `/skills` lists them (bare opens the toggle picker); `/skills install <git URL|folder> [global|project]`
 copies skills in (a folder with `SKILL.md`, or every `*/SKILL.md` / `skills/*/SKILL.md`; existing ones are not
-replaced); `/skill new <name> [global|project]` creates one to fill in; `/skill remove <name>`. A project's own skills
+replaced); `/skills new <name> [global|project]` creates one to fill in; `/skills remove <name>`. A project's own skills
 are instructions from the repository, so like its hooks and MCP servers they are used only after you trust the project
 (asked again when they change).
 
@@ -279,7 +279,7 @@ they pay off for broad research and independent work, not small edits.
 
 A `task` call starts the subagent in the background and returns at once — the main agent keeps working and the report
 arrives with the next prompt (`tasks` lists progress; `wait: true` blocks for the result instead). Background
-subagents survive `esc` and are stopped when the session is replaced (`/clear`, `/resume`, `/fork`).
+subagents survive `esc` and are stopped when the session is replaced (`/new`, `/resume`, `/fork`).
 
 ## Remote control (preview)
 
@@ -324,10 +324,10 @@ With a relay configured, `/serve` in the TUI does the same in one step: it check
 on this computer, and if not starts it in the background — detached, so it keeps running after the TUI closes — and
 shows the fresh pairing URL with a QR code to scan. When `serve` is already running it points you to the terminal
 where it runs (press `p` there for a new pairing link). Without a relay, `/serve` sets one up by itself: it signs in
-with your AI Chat account (the saved one if you have run `/account login`, otherwise a browser sign-in window opens),
+with your AI Chat account (the saved one if you have run `/sync login`, otherwise a browser sign-in window opens),
 registers this computer at the account's backend (`POST /api/agents/register`, idempotent per daemon key), stores the
 relay it returns as `"remote.relay"`, and starts serving through it — the QR code appears as usual. A sign-in that has
-expired asks you to run `/account login` again; the manual relay setup above still works if you prefer your own relay.
+expired asks you to run `/sync login` again; the manual relay setup above still works if you prefer your own relay.
 Whenever `serve` starts with an account signed in it re-registers by itself (the same idempotent registration) and
 seeds the fresh pairing code it gets, so a backend that still holds the previous code can re-pair after a restart —
 no `/serve` needed. If the backend is unreachable or the sign-in has expired, one warning is printed and serving
@@ -337,8 +337,8 @@ Safeguards: the server answers only requests for its own host name, from its own
 token; the page cannot load anything from elsewhere (model output is shown with HTML escaped). Remote changes stay in
 the session and never alter this computer's setup: a session never runs in `dangerous` mode (it falls back to
 `bypass`), `/mode` switches only that session and only to `default`, `acceptEdits` or `plan`, permission answers are
-remembered for the session at most (no "always" rules), and `/auth`, `/prompt`, `/providers`, `/permissions`,
-`/agents`, `/copy`, `/command`, `/exit`, `/skill new|install|remove` and `/mcp reload` are refused. Project hooks and
+remembered for the session at most (no "always" rules), and `/auth`, `/rule`, `/providers`, `/permissions`,
+`/agents`, `/copy`, `/keys`, `/exit`, `/skills` (install/create/remove) and `/mcp reload` are refused. Project hooks and
 MCP servers run only if the project was trusted at the computer before. At most 8 sessions are open at once. On macOS
 the computer is kept awake while `serve` runs.
 
@@ -430,13 +430,13 @@ Hooks receive a JSON payload on stdin. Exit `0` continues (stdout becomes contex
 **Instructions.** The default working rules (reply in your language, verify, no unsolicited commits, ask when unclear,
 final inspection, …) are built into the system prompt. Your own instructions are added on top and take precedence:
 
-- `/prompt global <text>` — every project; saved in `~/.tessera-code/TESSERA.md`.
-- `/prompt project <text>` — this project only; saved in `<project>/.tessera/TESSERA.md` (kept out of the project root so it
+- `/rule global <text>` — every project; saved in `~/.tessera-code/TESSERA.md`.
+- `/rule project <text>` — this project only; saved in `<project>/.tessera/TESSERA.md` (kept out of the project root so it
   never hides a `TESSERA.md`, `AGENTS.md` or `CLAUDE.md` there).
-- `/prompt <text>` asks which of the two; `/prompt` lists them (g1, p1, …); `/prompt remove g1` removes one. Changes
+- `/rule <text>` asks which of the two; `/rule` lists them and opens the picker (g1, p1, …); `/rule g1` removes one. Changes
   apply from the next message.
 
-Added prompts are bullets under `## Added with /prompt` in those files; you can also edit the files by hand, and
+Added rules are bullets under `## Added with /prompt` in those files (the heading predates the /rule rename and stays for existing files); you can also edit the files by hand, and
 anything else in them is kept. Instructions are also read from `TESSERA.md` (or `AGENTS.md` / `CLAUDE.md`) in the
 working directory and its parents. An unedited copy of the defaults that earlier versions put in
 `~/.tessera-code/TESSERA.md` is removed (the rules are built in now); an edited one is kept.

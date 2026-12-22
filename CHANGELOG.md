@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.22 — 2026-12-22
+
+### Changed
+- **Slash commands renamed to what they do, and bare calls now decide everything from inside.** `/command` is
+  `/keys`, `/prompt` is `/rule` (a snippet id removes it: `/rule g1`), `/account` is `/sync`, `/logout` is
+  `/forget`, `/skill` folds into `/skills` (install, new, remove, on/off), and `/models` and `/clear` are gone —
+  `/model` alone opens the model picker and `/new` starts a fresh session. No aliases are kept.
+- **Typing a subcommand is no longer the primary interface: calling a command bare opens a picker.** `/mcp`
+  shows the servers as checkboxes (toggle one and the picker refreshes, esc until done) with a reload entry,
+  `/skills` lists skills with checkboxes plus install/create/remove, `/sync` offers sign in / push / pull /
+  sign out, `/rule` and `/memo` list their items with remove actions, `/sessions` offers open/delete, and
+  `/system-prompt` shows the current mode marked. Free-text needs (a git URL, the rule's wording) continue in
+  the input box pre-filled; the typed forms still work underneath.
+- `/help` is grouped into sections so commands are found by what they do, not alphabetically.
+
 ## 0.8.21 — 2026-12-21
 
 ### Fixed

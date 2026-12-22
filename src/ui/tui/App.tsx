@@ -1608,7 +1608,7 @@ export function TuiApp({
         </Box>
         <Box paddingX={1}>
           <Text dimColor wrap="truncate">
-            {/* Keys and what each item means: /command. */}
+            {/* Keys and what each item means: /keys. */}
             {agent.model.id}
             {modelIsZdr(agent.model) ? null : <Text color="red"> non-ZDR</Text>}
             {agent.model.reasoning ? (
