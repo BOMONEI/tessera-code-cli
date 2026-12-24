@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.23 — 2026-12-24
+
+### Added
+- **`tessera roots` manages the directories remote sessions may open in.** `tessera roots` lists what is
+  allowed, `tessera roots add <path…>` saves directories (each must exist; `~` is expanded; duplicates are
+  skipped with a note), `tessera roots remove <path…>` takes them back out (refused when it would leave none).
+  The list is written to `remote.roots` in ~/.tessera-code/config.json atomically; restart `serve` to apply.
+
+### Fixed
+- **`tessera serve` no longer refuses to start when "remote.roots" is an empty list.** `roots: []` in
+  config.json (saved by an earlier run, or cleared by hand) raised "use a list of directories" and left serve
+  unstartable until the file was edited by hand. An empty list now behaves like an absent one: sessions open
+  in the directory serve was started in. A "roots" that is not a list of directories is still an error.
+
 ## 0.8.22 — 2026-12-22
 
 ### Changed

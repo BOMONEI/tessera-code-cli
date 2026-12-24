@@ -254,6 +254,71 @@ program
     }
   });
 
+const rootsCommand = program
+  .command('roots')
+  .description('manage the directories remote sessions may open in ("remote.roots" in ~/.tessera-code/config.json)');
+
+rootsCommand
+  .command('add <path...>')
+  .description('allow one or more directories (must exist; ~ is expanded)')
+  .action(async (paths: string[]) => {
+    const { stat } = await import('node:fs/promises');
+    const { homedir } = await import('node:os');
+    const { resolve, join } = await import('node:path');
+    const { readJson, GLOBAL_CONFIG } = await import('./config.js');
+    const { saveRoots } = await import('./remote/daemon.js');
+    const expand = (p: string) => (p === '~' || p.startsWith('~/') || p.startsWith('~\\') ? join(homedir(), p.slice(1)) : p);
+    // Operates on the list saved in the config (the daemon falls back to the cwd when nothing is saved), so
+    // adding a directory never silently persists the cwd into the config.
+    const saved = ((await readJson(GLOBAL_CONFIG) as { remote?: { roots?: unknown } } | undefined)?.remote?.roots);
+    const next = Array.isArray(saved) ? (saved as string[]).map((r) => resolve(expand(r))) : [];
+    for (const p of paths) {
+      const abs = resolve(expand(p));
+      const info = await stat(abs).catch(() => null);
+      if (!info?.isDirectory()) throw new Error(`Not a directory: ${abs}`);
+      if (next.includes(abs)) {
+        stderr.write(yellow(`already allowed: ${abs}\n`));
+        continue;
+      }
+      next.push(abs);
+      stdout.write(`${dim('＋')} ${abs}\n`);
+    }
+    await saveRoots(next);
+    stdout.write(`Saved → ~/.tessera-code/config.json (${dim('restart "tessera-code serve" to apply')})\n`);
+  });
+
+rootsCommand
+  .command('remove <path...>')
+  .description('remove one or more directories from the allowed list')
+  .action(async (paths: string[]) => {
+    const { homedir } = await import('node:os');
+    const { resolve, join } = await import('node:path');
+    const { readJson, GLOBAL_CONFIG } = await import('./config.js');
+    const { saveRoots } = await import('./remote/daemon.js');
+    const expand = (p: string) => (p === '~' || p.startsWith('~/') || p.startsWith('~\\') ? join(homedir(), p.slice(1)) : p);
+    // The guard looks at the list actually saved in the config, not the effective one: with nothing saved the
+    // daemon falls back to the cwd, so "remove the last saved root" must still be refused instead of silently
+    // re-adding the cwd.
+    const saved = ((await readJson(GLOBAL_CONFIG) as { remote?: { roots?: unknown } } | undefined)?.remote?.roots);
+    const current = Array.isArray(saved) ? (saved as string[]).map((r) => resolve(expand(r))) : [];
+    const targets = paths.map((p) => resolve(expand(p)));
+    const next = current.filter((r) => !targets.includes(r));
+    for (const t of targets) {
+      if (!current.includes(t)) throw new Error(`Not in the allowed list: ${t}`);
+      stdout.write(`${dim('－')} ${t}\n`);
+    }
+    if (!next.length) throw new Error('At least one directory must remain allowed.');
+    await saveRoots(next);
+    stdout.write(`Saved → ~/.tessera-code/config.json (${dim('restart "tessera-code serve" to apply')})\n`);
+  });
+
+rootsCommand.action(async () => {
+  const { remoteSettings } = await import('./remote/daemon.js');
+  const roots = (await remoteSettings(process.cwd())).roots;
+  for (const r of roots) stdout.write(`${r}\n`);
+  if (!roots.length) stdout.write('(none)\n');
+});
+
 program
   .command('auth')
   .description('register the OpenCode Go API key (same as /auth; stored in ~/.tessera-code/config.json)')

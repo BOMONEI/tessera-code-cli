@@ -133,7 +133,7 @@ const DEFAULTS: Config = {
   providers: {},
 };
 
-async function readJson(path: string): Promise<Record<string, unknown>> {
+export async function readJson(path: string): Promise<Record<string, unknown>> {
   if (!existsSync(path)) return {};
   try {
     return JSON.parse(await readFile(path, 'utf8'));

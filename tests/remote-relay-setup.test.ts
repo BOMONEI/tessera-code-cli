@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { existsSync, mkdtempSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { GLOBAL_CONFIG } from '../src/config.js';
 
 // A throwaway home: HOME_DIR/GLOBAL_CONFIG/DEVICES_FILE are computed when the daemon module loads.
@@ -39,6 +40,28 @@ describe('serve --relay/--relay-token parsing', () => {
 
   it('rejects a URL that is not a URL', () => {
     expect(() => parseRelayOptions({ relay: 'not a url', relayToken: longToken })).toThrow('Invalid "remote.relay.url"');
+  });
+});
+
+describe('remoteSettings "remote.roots"', () => {
+  it('treats an empty "roots" like an absent one: sessions open in the serve directory', async () => {
+    await writeFile(GLOBAL_CONFIG, JSON.stringify({ remote: { roots: [] } }), { mode: 0o600 });
+    expect((await remoteSettings('/work')).roots).toEqual([resolve('/work')]);
+    await writeFile(GLOBAL_CONFIG, JSON.stringify({ remote: {} }), { mode: 0o600 });
+    expect((await remoteSettings('/work')).roots).toEqual([resolve('/work')]);
+  });
+
+  it('still rejects a "roots" that is not a list of directories', async () => {
+    await writeFile(GLOBAL_CONFIG, JSON.stringify({ remote: { roots: '/work' } }), { mode: 0o600 });
+    await expect(remoteSettings('/work')).rejects.toThrow('use a list of directories');
+    await writeFile(GLOBAL_CONFIG, JSON.stringify({ remote: { roots: ['/work', 3] } }), { mode: 0o600 });
+    await expect(remoteSettings('/work')).rejects.toThrow('use a list of directories');
+  });
+
+  it('expands ~ to the real home and resolves relative entries against the process directory', async () => {
+    await writeFile(GLOBAL_CONFIG, JSON.stringify({ remote: { roots: ['~/work', 'sub'] } }), { mode: 0o600 });
+    const s = await remoteSettings('/work');
+    expect(s.roots).toEqual([join(homedir(), 'work'), resolve(process.cwd(), 'sub')]);
   });
 });
 

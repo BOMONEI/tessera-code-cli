@@ -32,8 +32,11 @@ export async function remoteSettings(cwd: string): Promise<RemoteSettings> {
   if (existsSync(GLOBAL_CONFIG)) remote = ((JSON.parse(await readFile(GLOBAL_CONFIG, 'utf8')) as { remote?: object }).remote ?? {}) as typeof remote;
   const port = remote.port ?? DEFAULT_PORT;
   if (!Number.isInteger(port) || (port as number) < 0 || (port as number) > 65535) throw new Error(`Invalid "remote.port" in config: ${JSON.stringify(port)}`);
-  const roots = remote.roots ?? [cwd];
-  if (!Array.isArray(roots) || !roots.length || roots.some((r) => typeof r !== 'string')) throw new Error('Invalid "remote.roots" in config: use a list of directories.');
+  // An empty "roots" (saved by an earlier run, or cleared by hand) behaves like an absent one: sessions open in
+  // the serve directory — the error it used to raise made serve unstartable until the file was edited by hand.
+  const roots = Array.isArray(remote.roots) && remote.roots.length ? remote.roots : [cwd];
+  if (remote.roots !== undefined && !Array.isArray(remote.roots)) throw new Error('Invalid "remote.roots" in config: use a list of directories.');
+  if (roots.some((r) => typeof r !== 'string')) throw new Error('Invalid "remote.roots" in config: use a list of directories.');
   return { port: port as number, roots: (roots as string[]).map((r) => resolve(expand(r))), ...(remote.relay === undefined ? {} : { relay: relaySettings(remote.relay) }) };
 }
 
@@ -80,6 +83,25 @@ export async function saveRelay(relay: { url: string; token: string }): Promise<
   if (typeof json !== 'object' || json === null || Array.isArray(json)) throw new Error(`Invalid JSON in ${GLOBAL_CONFIG}: expected an object.`);
   const remote = (json.remote && typeof json.remote === 'object' && !Array.isArray(json.remote) ? json.remote : {}) as Record<string, unknown>;
   json.remote = { ...remote, relay };
+  await mkdir(HOME_DIR, { recursive: true });
+  const tmp = `${GLOBAL_CONFIG}.${process.pid}.tmp`;
+  await writeFile(tmp, JSON.stringify(json, null, 2) + '\n', { mode: 0o600 });
+  await rename(tmp, GLOBAL_CONFIG);
+  await chmod(GLOBAL_CONFIG, 0o600);
+}
+
+/** Saves the allowed directories as "remote.roots" in ~/.tessera-code/config.json (read-modify-write, atomic like saveRelay). */
+export async function saveRoots(roots: string[]): Promise<void> {
+  let json: Record<string, unknown>;
+  try {
+    json = JSON.parse(await readFile(GLOBAL_CONFIG, 'utf8'));
+  } catch (e) {
+    if (existsSync(GLOBAL_CONFIG)) throw new Error(`Invalid JSON in ${GLOBAL_CONFIG}: ${(e as Error).message}`);
+    json = {};
+  }
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) throw new Error(`Invalid JSON in ${GLOBAL_CONFIG}: expected an object.`);
+  const remote = (json.remote && typeof json.remote === 'object' && !Array.isArray(json.remote) ? json.remote : {}) as Record<string, unknown>;
+  json.remote = { ...remote, roots };
   await mkdir(HOME_DIR, { recursive: true });
   const tmp = `${GLOBAL_CONFIG}.${process.pid}.tmp`;
   await writeFile(tmp, JSON.stringify(json, null, 2) + '\n', { mode: 0o600 });
