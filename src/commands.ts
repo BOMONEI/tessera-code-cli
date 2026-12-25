@@ -215,7 +215,12 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
         return { output: `✗ ${(e as Error).message}` };
       }
       if (await serveRunning(port)) {
-        return { output: 'serve is already running on this computer (127.0.0.1:' + port + '). A pairing link is only printed where it runs: go to that terminal (or restart it) and press p for a new one.' };
+        // 재실행 = 기존 serve 폐기 + 새 QR(요구사항: 매번 새 페어링)
+        const { stopServe } = await import('./remote/spawnServe.js');
+        await stopServe(port);
+        if (await serveRunning(port)) {
+          return { output: '✗ Could not stop the serve already running on 127.0.0.1:' + port + ' — close that terminal (or press q there) and run /serve again.' };
+        }
       }
       try {
         const settings = await remoteSettings(app.ctx.cwd);

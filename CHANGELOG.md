@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.25 — 2026-12-25
+
+### Changed
+- **`/serve` now replaces a serve that is already running instead of telling you to go find it.** Running
+  `/serve` while a daemon holds the port used to print "serve is already running on this computer" and stop;
+  now it stops that daemon first (SIGTERM via the listening port, up to 5 s to release) and spawns a fresh
+  one, so a re-run always ends with a new pairing QR. Only when the old daemon cannot be stopped does it
+  still ask you to close that terminal.
+
 ## 0.8.24 — 2026-12-25
 
 ### Changed

@@ -12,6 +12,30 @@ export async function serveRunning(port: number): Promise<boolean> {
   }
 }
 
+/** 이미 떠 있는 serve를 내린다(포트 점유 프로세스 종료): 재실행 시 기존 페어링 폐기 + 새 QR 발급용. */
+export async function stopServe(port: number): Promise<void> {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const run = promisify(execFile);
+  try {
+    const { stdout } = await run('lsof', ['-t', '-iTCP:' + port, '-sTCP:LISTEN']);
+    for (const pid of stdout.split('\n').filter(Boolean)) {
+      try {
+        process.kill(Number(pid), 'SIGTERM');
+      } catch {
+        /* already gone */
+      }
+    }
+  } catch {
+    return; // lsof 실패(또는 점유 없음) — serveRunning 재확인은 호출부가 한다
+  }
+  // 포트가 실제로 열리기를 대기(최대 5초)
+  for (let i = 0; i < 10; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    if (!(await serveRunning(port))) return;
+  }
+}
+
 /** The pairing URLs `serve` logs to stderr: the local one (`…/#pair=…`) and, with a relay, the phone one
  *  (`…/#d=…&k=…&p=…`). The phone's is the one worth a QR code, so it wins when both appear. */
 const PAIR_URL = /https?:\/\/\S*#\S+/g;
