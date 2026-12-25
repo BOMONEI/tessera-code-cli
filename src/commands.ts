@@ -204,7 +204,7 @@ function mcpLines(app: App, status: Array<{ name: string; ok: boolean; error?: s
 export const BUILTIN_COMMANDS: SlashCommand[] = [
   {
     name: 'serve',
-    description: 'start `tessera-code serve` in the background and show the phone pairing QR (registers a relay through the account when none is set)',
+    description: 'start `tessera-code serve` in the background and show the pairing QR for the tessera.20120816.xyz remote menu (no sign-in needed; previous pairings are revoked each run)',
     async run(app) {
       const { qrFor, serveRunning, spawnDetachedServe } = await import('./remote/spawnServe.js');
       const { remoteSettings, saveRelay } = await import('./remote/daemon.js');
@@ -219,30 +219,16 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       }
       try {
         const settings = await remoteSettings(app.ctx.cwd);
-        let args = ['serve'];
-        let registered: string | undefined;
+        let args = ['serve', '--forget-devices']; // 재실행 시 이전 페어링 전부 폐기(매번 새 QR)
+        let note = '';
         if (!settings.relay) {
-          // No relay yet: register this computer with the AI Chat account instead of showing setup steps.
-          // The backend hands out a relay and a one-time pairing code; registration is idempotent per daemon key.
-          const { registerServeRelay, AgentRegisterError } = await import('./remote/register.js');
-          let pairingCode: string;
-          let device: { id: string; name: string };
-          try {
-            const { relay, device: d, pairingCode: code } = await registerServeRelay(app.config);
-            device = d;
-            pairingCode = code;
-            await saveRelay(relay);
-          } catch (e) {
-            if (e instanceof AgentRegisterError && e.status === 401) {
-              return { output: '✗ The account sign-in is expired or invalid — run /account login <server>, then /serve again.' };
-            }
-            throw e;
-          }
-          args = ['serve', '--pairing-code', pairingCode]; // the spawned serve accepts this code for its first link
-          registered = `\nRegistered this computer as "${device.name}" (${device.id}) with your account; the relay is saved in config.json.`;
+          // 계정/등록 없이 기본 relay로 바로 페어링(E2E라 relay는 평문을 볼 수 없다).
+          const { DEFAULT_RELAY, saveRelay } = await import('./remote/daemon.js');
+          await saveRelay(DEFAULT_RELAY);
+          note = `\nUsing the built-in relay ${DEFAULT_RELAY.url}.`;
         }
         const { pid, url } = await spawnDetachedServe({ args });
-        return { output: `serve started in the background (pid ${pid}), keeps running after this UI closes.${registered ?? ''}\nPair a phone (one device, valid 10 minutes):\n${url}\n${await qrFor(url)}` };
+        return { output: `serve started in the background (pid ${pid}), keeps running after this UI closes.${note}\nPair this computer from tessera.20120816.xyz 원격 메뉴 (one device, valid 10 minutes):\n${url}\n${await qrFor(url)}` };
       } catch (e) {
         return { output: `✗ ${(e as Error).message}` };
       }

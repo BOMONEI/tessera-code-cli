@@ -40,6 +40,14 @@ export async function remoteSettings(cwd: string): Promise<RemoteSettings> {
   return { port: port as number, roots: (roots as string[]).map((r) => resolve(expand(r))), ...(remote.relay === undefined ? {} : { relay: relaySettings(remote.relay) }) };
 }
 
+/** 계정 등록 없이 /serve가 바로 쓰는 기본 relay (배포 토큰; E2E라 유출돼도 채널 수립 불가). */
+export const DEFAULT_PAIR_HOST = 'https://tessera.20120816.xyz';
+
+export const DEFAULT_RELAY = {
+  url: 'https://relay.20120816.xyz',
+  token: 'QOESw78rZPUxm7OX/cTbDjBQSt9EFYbP3l1w1Z2c9JI=',
+};
+
 export function relaySettings(value: unknown): { url: string; token: string } {
   const r = (value ?? {}) as { url?: unknown; token?: unknown };
   if (typeof r.url !== 'string' || typeof r.token !== 'string' || !r.token) throw new Error('Invalid "remote.relay" in config: use { "url": "https://…", "token": "…" }.');
@@ -266,7 +274,7 @@ export async function serve(opts: ServeOptions): Promise<void> {
     }
   }
   // The backend's answer is authoritative when it came; the saved relay is the fallback (and what manual /serve wrote).
-  const relayConf = registered?.relay ?? settings.relay;
+  const relayConf = registered?.relay ?? settings.relay ?? DEFAULT_RELAY; // 무계정 기본 relay 폴백
   let relay: { link: Link; pairUrl: (code: string) => string } | undefined;
   if (relayConf) {
     const { startLink } = await import('./link.js');
@@ -278,7 +286,8 @@ export async function serve(opts: ServeOptions): Promise<void> {
     relay = {
       link: startLink({ relay: url, token, daemonKey, daemonPub, daemonId, hub: daemon, devices, log: opts.log }),
       // Everything after "#" stays in the phone: the relay never sees the key or the pairing code.
-      pairUrl: (code) => `${url}/#d=${daemonId}&k=${daemonPub}&p=${code}`,
+      // r= 실제 relay 주소(transport) — 호스트는 QR 착지용 테세라 앱 도메인
+      pairUrl: (code) => `${DEFAULT_PAIR_HOST}/remote#d=${daemonId}&k=${daemonPub}&p=${code}&r=${encodeURIComponent(url)}`,
     };
   }
   let seeded: string | undefined = opts.pairingCode ?? registered?.pairingCode;
@@ -290,6 +299,8 @@ export async function serve(opts: ServeOptions): Promise<void> {
       seeded = undefined; // once shown, a fresh code on the next press (the seeded one stays one-time)
     } else {
       code = devices.newPairingCode();
+      // 웹앱(같은 계정)이 붙여넣기 없이 자동 페어링할 수 있게, 데몬이 지금 수용하는 코드를 백엔드에 등록한다.
+      void syncPairingCode(code);
     }
     opts.log(`${intro} (one device, valid 10 minutes):`);
     opts.log(`  this computer: http://127.0.0.1:${server.port}/#pair=${code}`);
@@ -299,6 +310,28 @@ export async function serve(opts: ServeOptions): Promise<void> {
       opts.log(renderUnicodeCompact(relay.pairUrl(code), { border: 2 }));
     }
   };
+  // 백엔드에 저장된 페어링 코드는 10분 만료라, serve가 살아 있는 동안 8분마다 새 코드로 갱신 등록한다.
+  // → 웹앱의 "원격" 메뉴는 serve가 켜져 있기만 하면 URL 붙여넣기 없이 즉시 페어링/제어할 수 있다.
+  const syncPairingCode = async (code: string): Promise<void> => {
+    const account = await savedAccount();
+    if (!account || !relayConf) return;
+    try {
+      const { refreshRegistration } = await import('./register.js');
+      await refreshRegistration(account, code, { fetch: opts.fetch });
+    } catch (e) {
+      opts.log(`⚠ pairing-code refresh failed: ${(e as Error).message}`);
+    }
+  };
+  if (relayConf) {
+    // 8분마다 새 일회성 코드를 민팅하고 백엔드에 갱신 등록(유효 10분이므로 항상 유효한 코드가 서버에 있게 된다)
+    setInterval(() => {
+      void (async () => {
+        const account = await savedAccount();
+        if (!account) return;
+        await syncPairingCode(devices.newPairingCode());
+      })();
+    }, 8 * 60 * 1000);
+  }
   opts.log(`tessera-code serve: http://127.0.0.1:${server.port}`);
   opts.log(`Sessions may open in: ${settings.roots.join(', ')}`);
   if (relayConf) opts.log(`relay: ${relayConf.url} (paired browser URL below)`);

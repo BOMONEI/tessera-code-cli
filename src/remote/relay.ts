@@ -30,6 +30,15 @@ const MAX_BEFORE_ANSWER = 8_000;
 const MAX_BUFFERED = 8_000_000;
 const ID = /^[\w-]{16,64}$/;
 
+// 브라우저가 tessera.20120816.xyz(원격 메뉴)에서 직접 연결한다: E2E 채널이라
+// relay는 평문을 볼 수 없으므로 오리진을 가릴 필요가 없다(와일드카드 안전).
+const CORS_HEADERS: Record<string, string> = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, POST, OPTIONS',
+  'access-control-allow-headers': 'content-type, authorization',
+  'access-control-max-age': '86400',
+};
+
 const HEADERS = {
   'content-security-policy':
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -67,7 +76,7 @@ export async function startRelay(opts: { port: number; host?: string; token: str
   const log = opts.log ?? (() => {});
 
   const sse = (res: ServerResponse) => {
-    res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive', 'x-accel-buffering': 'no', ...HEADERS });
+    res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive', 'x-accel-buffering': 'no', ...HEADERS, ...CORS_HEADERS });
     res.write(': open\n\n'); // send the headers through proxies that wait for a body
     const beat = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
     res.on('close', () => clearInterval(beat));
@@ -81,13 +90,19 @@ export async function startRelay(opts: { port: number; host?: string; token: str
   const server = createServer((req, res) => {
     handle(req, res).catch((e: unknown) => {
       const status = e instanceof ApiError ? e.status : 500;
-      if (!res.headersSent) res.writeHead(status, { 'content-type': 'application/json', ...HEADERS });
+      if (!res.headersSent) res.writeHead(status, { 'content-type': 'application/json', ...HEADERS, ...CORS_HEADERS });
       res.end(JSON.stringify({ error: e instanceof Error ? e.message : String(e) }));
     });
   });
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://relay');
+    if (req.method === 'OPTIONS') {
+      // 브라우저 cross-origin preflight (tessera.20120816.xyz 원격 메뉴)
+      res.writeHead(204, { ...HEADERS, ...CORS_HEADERS });
+      res.end();
+      return;
+    }
     if (req.method === 'GET' && (await serveStatic(dir, url.pathname, res))) return;
     const m = /^\/relay\/([dc])\/([\w-]+)\/(stream|send)$/.exec(url.pathname);
     if (!m) throw new ApiError(404, 'Not found');
@@ -187,7 +202,7 @@ export async function startRelay(opts: { port: number; host?: string; token: str
 }
 
 function ok(res: ServerResponse): void {
-  res.writeHead(200, { 'content-type': 'application/json', ...HEADERS });
+  res.writeHead(200, { 'content-type': 'application/json', ...HEADERS, ...CORS_HEADERS });
   res.end('{}');
 }
 

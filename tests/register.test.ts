@@ -162,7 +162,7 @@ describe('registerServeRelay', () => {
   });
 
   it('uses the saved account before the default server and the account server when signing in fresh', async () => {
-    expect(DEFAULT_ACCOUNT_SERVER).toBe('https://20120816.xyz');
+    expect(DEFAULT_ACCOUNT_SERVER).toBe('https://tessera.20120816.xyz');
     // Without any account the sign-in (and therefore the registration) would target the default server; the
     // login flow itself is covered by ensureAccount above and account.test.ts.
   });

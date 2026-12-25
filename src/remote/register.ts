@@ -12,7 +12,7 @@ import { Devices, printable } from './devices.js';
 import { exportPublic, keyId } from './e2e.js';
 
 /** The backend used when no account is saved yet (the AI Chat deployment this CLI ships with). */
-export const DEFAULT_ACCOUNT_SERVER = 'https://20120816.xyz';
+export const DEFAULT_ACCOUNT_SERVER = 'https://tessera.20120816.xyz';
 
 /** The registration request; the field names are the backend's contract and must not be renamed. */
 export interface AgentRegistrationRequest {
@@ -89,6 +89,16 @@ export async function registerAgent(account: AccountState, req: AgentRegistratio
     throw new AgentRegisterError(`${server} sent an unexpected agent registration answer (HTTP ${r.status}).`, r.status);
   }
   return { relay: relaySettings({ url: j.relay.url, token: j.relay.token }), device: { id: j.device.id, name: j.device.name } };
+}
+
+/** 웹앱(app)이 저장 코드로 자동 페어링할 수 있게, 데몬이 지금 수용 중인 코드를 백엔드에 갱신한다.
+ *  /serve 기동 자재등록 외에 주기 갱신(10분 만료 대응)과 p 키(새 코드) 동기화에 쓴다. */
+export async function refreshRegistration(account: AccountState, pairingCode: string, opts: RegisterOptions = {}): Promise<AgentRegistration> {
+  const devices = await Devices.load(DEVICES_FILE);
+  const key = await devices.daemonKey();
+  const daemonPub = await exportPublic(key.publicKey);
+  const daemonId = await keyId(daemonPub);
+  return registerAgent(account, { daemon_id: daemonId, daemon_pub: daemonPub, name: printable(`${hostname()} · ${platform()}`), pairing_code: pairingCode }, opts.fetch);
 }
 
 /** Everything /serve needs when it has no relay: the account, this computer's daemon key, a one-time pairing code, and the backend's relay. */

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.24 — 2026-12-25
+
+### Changed
+- **`/serve` no longer requires an account and revokes previous pairings on every run.** It used to register
+  the computer through the AI Chat account (and refused to start with an expired sign-in); now it pairs
+  directly through the built-in relay without any sign-in, and `serve` starts with `--forget-devices` so a
+  re-run always issues a fresh pairing code and unlinks every paired client.
+
+### Added
+- **The pairing QR now deep-links into the tessera app's 원격(remote) menu.** The phone pairing URL points at
+  `https://tessera.20120816.xyz/remote#d=…&k=…&p=…` (the `r=` parameter carries the relay origin), so scanning
+  the QR opens the web remote view that connects browser-to-daemon end-to-end. A default relay
+  (`remote.relay` fallback) is built in; an existing `remote.relay` or an account registration still wins.
+- **The relay server speaks CORS.** `OPTIONS` preflight is answered and `Access-Control-Allow-Origin: *` is
+  added to every response, so a browser page (the app's remote menu) can hold the SSE stream and send
+  directly. The channel stays end-to-end encrypted — the relay still cannot read anything.
+
 ## 0.8.23 — 2026-12-24
 
 ### Added
