@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.8.27 — 2026-12-26
+
+### Changed
+- **Pairings now survive a `serve` restart.** `/serve` used to start with `--forget-devices`, unpairing every
+  client on every re-run — the app then needed a fresh QR scan for no good reason (Pi's remote keeps the
+  phone paired; so do we now). Keys live in `remote.json`; revoking is explicit: the app's 연결 해제 sends
+  `POST /api/logout`, which unregisters the device for real.
+
+### Added
+- **Permission requests can be answered from the remote app.** When the TUI process has live-control
+  subscribers, a permission prompt is published to the ring/subscribers as a `permission` event and the
+  socket answers with the app's decision; the terminal prompt races the remote one and the first answer
+  wins (the loser is cancelled with a `permission-done` deny so the app's card clears). Works for both the
+  interactive TUI and `-p`/REPL ask paths.
+
+## 0.8.26 — 2026-12-26
+
+### Added
+- **A live TUI session is now visible and drivable from the remote app.** A `tessera` interactive process
+  keeps a local control socket (`~/.tessera-code/live/<pid>.sock`, mode 0600) and a heartbeat registry
+  (`~/.tessera-code/live/<pid>.json`, refreshed every 5 s, stale after 20 s); `serve` reads that registry and
+  merges the live TUI sessions into `GET /api/sessions` (`source: "tui"`, with a busy flag), and channel
+  actions (send, interrupt, events) are proxied to the TUI socket — the phone and the terminal then work on
+  the same conversation. Prompts arriving mid-turn are queued (up to 8) and run when the turn ends.
+
+### Changed
+- **The turn engine fans out instead of being consumed once.** `app.run` used to be a generator only its
+  caller could iterate, so a remote-driven turn could not be rendered in the TUI (and the other way around).
+  The engine is now `app.turn(prompt, signal, images, onEvent)` with passive listeners: the TUI renders
+  remote turns live, and the relay client receives user-driven turns. `run` stays as a compatibility
+  wrapper. Events are kept in a 2 000-entry ring on the TUI side so a reconnecting client replays what it
+  missed.
+
 ## 0.8.25 — 2026-12-25
 
 ### Changed

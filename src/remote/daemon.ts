@@ -7,7 +7,8 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { GLOBAL_CONFIG, HOME_DIR, type AccountState } from '../config.js';
 import { SessionController } from './controller.js';
 import { Devices } from './devices.js';
-import type { SessionList, SessionState, StoredSession } from './protocol.js';
+import type { Decision, Sequenced, SessionList, SessionState, StoredSession } from './protocol.js';
+import { readLiveRegistry, tuiRequest, tuiSubscribe, type LiveEntry } from './liveControl.js';
 import { startServer, type Hub } from './server.js';
 import type { Link } from './link.js';
 
@@ -149,21 +150,116 @@ export async function serveStartRegistration(account: AccountState, fetchFn: typ
   return registerServeRelay({ account } as Parameters<typeof registerServeRelay>[0], { fetch: limited });
 }
 
-/** The sessions `tessera-code serve` keeps open, each driven by a SessionController. */
+/** TUI의 라이브 세션을 데몬 Hub에서 쓸 수 있게 하는 어댑터 — 요청은 TUI 제어 소켓으로 중계된다. */
+export class TuiProxy {
+  constructor(
+    readonly id: string,
+    private entry: () => LiveEntry | undefined,
+  ) {}
+
+  state(): SessionState {
+    const e = this.entry();
+    return {
+      id: this.id,
+      session: this.id,
+      cwd: e?.cwd ?? '',
+      title: e?.title || undefined,
+      model: e?.model ?? '',
+      busy: e?.busy ? 'turn' : undefined,
+      source: 'tui',
+      mode: 'default',
+      queued: 0,
+    } as unknown as SessionState;
+  }
+
+  events(_after?: number): { events: Sequenced[]; reset: boolean } {
+    // TUI 쪽 replay는 소켓 구독(after)으로 처리된다 — 로컬 캐시 없음
+    return { events: [], reset: false };
+  }
+
+  subscribe(fn: (e: Sequenced) => void): () => void {
+    const e = this.entry();
+    if (!e) return () => {};
+    return tuiSubscribe(e, this.id, 0, (seq, event) => fn({ seq, event: event as Sequenced['event'] }));
+  }
+
+  async send(text: string): Promise<void> {
+    const e = this.entry();
+    if (!e) throw new Error('the TUI is gone');
+    await tuiRequest(e, 'POST', `/api/sessions/${this.id}/send`, { text });
+  }
+
+  interrupt(): void {
+    const e = this.entry();
+    if (e) void tuiRequest(e, 'POST', `/api/sessions/${this.id}/interrupt`).catch(() => {});
+  }
+
+  answer(id: string, decision: Decision): boolean {
+    void id; void decision;
+    return false; // v1: TUI 권한 프롬프트는 TUI 화면에서만 답한다
+  }
+
+  async choose(_id: string, _index: number): Promise<boolean> {
+    return false;
+  }
+
+  async close(): Promise<void> {
+    const e = this.entry();
+    if (e) await tuiRequest(e, 'POST', `/api/sessions/${this.id}/close`).catch(() => {});
+  }
+}
+
+/** The sessions `tessera-code serve` keeps open, each driven by a SessionController, merged with live TUI sessions. */
 export class Daemon implements Hub {
   private sessions = new Map<string, SessionController>();
   private opening = new Map<string, Promise<SessionState>>();
   /** Opens reserved but not yet in `sessions`: `create` awaits, so the cap is checked against this too. */
   private creating = 0;
+  /** 살아 있는 TUI 레지스트리 (3초 갱신) */
+  private tui: LiveEntry[] = [];
+  private tuiProxies = new Map<string, TuiProxy>();
+  private tuiTimer?: ReturnType<typeof setInterval>;
 
-  constructor(readonly roots: string[]) {}
-
-  list(): SessionList {
-    return { open: [...this.sessions.values()].map((s) => s.state()), roots: this.roots };
+  constructor(readonly roots: string[]) {
+    const refresh = (): void => {
+      const entries = readLiveRegistry();
+      this.tui = entries;
+      const seen = new Set<string>();
+      for (const e of entries) {
+        seen.add(e.sessionId);
+        if (!this.tuiProxies.has(e.sessionId)) {
+          const proxy = new TuiProxy(e.sessionId, () => this.tui.find((x) => x.pid === e.pid));
+          this.tuiProxies.set(e.sessionId, proxy);
+        }
+      }
+      for (const id of [...this.tuiProxies.keys()]) if (!seen.has(id)) this.tuiProxies.delete(id);
+    };
+    refresh();
+    this.tuiTimer = setInterval(refresh, 3_000);
   }
 
-  get(id: string): SessionController | undefined {
-    return this.sessions.get(id);
+  async list(): Promise<SessionList> {
+    const tuiStates = this.tui.map((e) =>
+      ({
+        id: e.sessionId,
+        session: e.sessionId,
+        cwd: e.cwd,
+        title: e.title || undefined,
+        model: e.model,
+        busy: e.busy ? 'turn' : undefined,
+        source: 'tui',
+        mode: 'default',
+        queued: 0,
+      }) as unknown as SessionState,
+    );
+    return {
+      open: [...[...this.sessions.values()].map((s) => s.state()), ...tuiStates],
+      roots: this.roots,
+    };
+  }
+
+  get(id: string): SessionController | TuiProxy | undefined {
+    return this.sessions.get(id) ?? this.tuiProxies.get(id);
   }
 
   async open(cwd: string | undefined, resume?: string): Promise<SessionState> {
@@ -215,6 +311,7 @@ export class Daemon implements Hub {
   }
 
   async closeAll(): Promise<void> {
+    if (this.tuiTimer) clearInterval(this.tuiTimer);
     await Promise.allSettled([...this.sessions.keys()].map((id) => this.close(id)));
   }
 

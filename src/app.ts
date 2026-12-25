@@ -78,6 +78,12 @@ export interface App {
   onAutoTurn?: (prompt: string) => void;
   /** True while a turn runs — commands that need an idle session check this (/update refuses mid-turn). */
   isBusy?: () => boolean;
+  /** 턴 엔진(팬아웃): onEvent로 모든 이벤트가 나가고 passive 리스너에도 흘러간다. */
+  turn(prompt: string, signal?: AbortSignal, images?: ImageInput[], onEvent?: (ev: AgentEvent) => void): Promise<void>;
+  /** 원격 제어: 실행 중 턴 중단 (TUI의 esc와 동일). 유휴면 no-op. */
+  interruptTurn?: () => void;
+  /** passive 이벤트 구독 — 해제 함수 반환 (원격 이벤트 기록/전파용) */
+  onPassiveEvents?: (fn: (ev: AgentEvent) => void) => () => void;
   /** Set by /update after it installed a new version: the CLI hands the terminal to a fresh process that
    *  resumes this session (TUI only; the REPL prints a note and stays). */
   restart?: { sessionId?: string } | undefined;
@@ -281,6 +287,10 @@ export async function createApp(opts: AppOptions): Promise<App> {
   // One turn at a time; session switches and rewinds must not interleave with a running turn (its end would
   // overwrite the history they install).
   let running = false;
+  /** 현재 턴의 AbortController — 원격 interrupt용 */
+  let currentAbort: AbortController | undefined;
+  /** passive 이벤트 리스너: TUI 렌더(repl)와 원격 구독(liveControl)이 모두 흘려본다 */
+  const passiveEvents = new Set<(ev: AgentEvent) => void>();
   const idle = () => {
     if (running) throw new Error('Wait for the current turn to finish (esc to interrupt).');
   };
@@ -538,6 +548,13 @@ export async function createApp(opts: AppOptions): Promise<App> {
       setSystem(await systemPrompt(agent.model.id));
     },
     isBusy: () => running,
+    /** 원격 제어: 실행 중 턴 중단 (TUI의 esc와 동일) */
+    interruptTurn: () => currentAbort?.abort(),
+    /** passive 이벤트 구독 — 해제 함수 반환 */
+    onPassiveEvents(fn: (ev: AgentEvent) => void): () => void {
+      passiveEvents.add(fn);
+      return () => passiveEvents.delete(fn);
+    },
     agentsMode: () => (config.multiAgent ? 'multi' : config.subagents ? 'subagents' : 'single'),
     async setAgentsMode(mode) {
       config.subagents = mode !== 'single';
@@ -571,21 +588,33 @@ export async function createApp(opts: AppOptions): Promise<App> {
       ...(modelIsZdr(model) ? [] : [nonZdrWarning(model)]),
       ...hooks.warnings,
       ...unknownProviderWarnings(config.providers),],
-    async *run(prompt, signal, images) {
+    /**
+     * 턴 엔진 (팬아웃 방식): emit으로 모든 이벤트가 나가고 passive 리스너(TUI 렌더, 원격 구독)에도 흘러간다.
+     * run() 제너레이터는 이것의 호환 어댑터다.
+     */
+    async turn(prompt: string, signal?: AbortSignal, images?: ImageInput[], onEvent?: (ev: AgentEvent) => void): Promise<void> {
+      const emit = (ev: AgentEvent): void => {
+        onEvent?.(ev);
+        for (const passive of passiveEvents) passive(ev);
+      };
       // The OpenCode key is needed for Go models; other providers check their own key.
       if (!agent.model.provider && !agent.apiKey) {
-        yield { type: 'error', message: NO_API_KEY };
+        emit({ type: 'error', message: NO_API_KEY });
         return;
       }
       idle();
       running = true;
+      // 신호 없이 시작된 턴(원격 주도): 소유 컨트롤러를 만들어 interrupt 가능하게 한다.
+      const owned = signal ? undefined : new AbortController();
+      currentAbort = owned;
+      if (owned) signal = owned.signal;
       // A subscription token close to expiry is renewed before the request goes out (best effort).
       const renewed = await refreshDueProviders(config);
       if (renewed.changed) agent.invalidateModels();
       if (renewed.stale.length) {
         // The refresh token was definitely refused (rotated out by another machine, revoked, expired): the request
         // below would 401 in silence otherwise.
-        yield { type: 'info', text: `${renewed.stale.join(', ')} sign-in expired — run /login to sign in again on this machine` };
+        emit({ type: 'info', text: `${renewed.stale.join(', ')} sign-in expired — run /login to sign in again on this machine` });
       }
       // The account session (settings sync) renews the same way: silently, never failing the turn.
       if (config.account && accountRefreshDue(config.account)) {
@@ -610,7 +639,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
         const waited = performance.now() - waitStart;
         const pending = mcpStatus.filter((s) => s.error === 'connecting…').map((s) => s.name);
         if (pending.length && !signal?.aborted) {
-          yield { type: 'info', text: `MCP still connecting (${pending.join(', ')}): its tools come with the next prompt.` };
+          emit({ type: 'info', text: `MCP still connecting (${pending.join(', ')}): its tools come with the next prompt.` });
         }
         checkpoints.begin(prompt, agent.messages);
         // esc interrupts the background subagents too (option 1): they were decoupled from the turn's signal on
@@ -641,7 +670,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
             // Compaction-quality sample (readsAfterCompaction) is logged for tuning the tail budget.
             if (ev.readsAfterCompaction !== undefined) logCompactionSample(sessionId, ev.readsAfterCompaction);
           }
-          yield out;
+          emit(out);
         }
       } finally {
         // Each step in its own guard, and the messages saved first: a failure in the checkpoint metadata
@@ -665,6 +694,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
         }
         if (failures.length) stderr.write(`⚠ ${failures.join(' · ')}\n`);
         running = false;
+        currentAbort = undefined;
         maybeAutoTurn(); // a report that arrived mid-turn wakes the agent now
       }
       if (firstTurn && !signal?.aborted) {
@@ -684,6 +714,35 @@ export async function createApp(opts: AppOptions): Promise<App> {
             await target.setTitle(t);
           })
           .catch(() => {}); // a missing title only affects the session list
+      }
+    },
+    /** TUI 렌더와의 호환 어댑터: run()은 여전히 제너레이터로 소비 가능하다. */
+    async *run(prompt: string, signal?: AbortSignal, images?: ImageInput[]): AsyncGenerator<AgentEvent> {
+      const q: AgentEvent[] = [];
+      let wake: (() => void) | null = null;
+      let settled: { ok: true } | { ok: false; error: unknown } | undefined;
+      const emit = (ev: AgentEvent): void => {
+        q.push(ev);
+        wake?.();
+        wake = null;
+      };
+      this.turn(prompt, signal, images, emit).then(
+        () => {
+          settled = { ok: true };
+          wake?.();
+        },
+        (error: unknown) => {
+          settled = { ok: false, error };
+          wake?.();
+        },
+      );
+      for (;;) {
+        while (q.length) yield q.shift()!;
+        if (settled) {
+          if (!settled.ok) throw settled.error;
+          return;
+        }
+        await new Promise<void>((r) => (wake = r));
       }
     },
     async shell(command, signal) {

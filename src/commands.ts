@@ -204,7 +204,7 @@ function mcpLines(app: App, status: Array<{ name: string; ok: boolean; error?: s
 export const BUILTIN_COMMANDS: SlashCommand[] = [
   {
     name: 'serve',
-    description: 'start `tessera-code serve` in the background and show the pairing QR for the tessera.20120816.xyz remote menu (no sign-in needed; previous pairings are revoked each run)',
+    description: 'start `tessera-code serve` in the background and show the pairing QR for the tessera.20120816.xyz remote menu (no sign-in needed; pairings persist across restarts)',
     async run(app) {
       const { qrFor, serveRunning, spawnDetachedServe } = await import('./remote/spawnServe.js');
       const { remoteSettings, saveRelay } = await import('./remote/daemon.js');
@@ -224,7 +224,7 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       }
       try {
         const settings = await remoteSettings(app.ctx.cwd);
-        let args = ['serve', '--forget-devices']; // 재실행 시 이전 페어링 전부 폐기(매번 새 QR)
+        let args = ['serve']; // 페어링은 디스크 키로 유지 — 재실행 후에도 앱이 그대로 이어붙는다(Pi remote 방식)
         let note = '';
         if (!settings.relay) {
           // 계정/등록 없이 기본 relay로 바로 페어링(E2E라 relay는 평문을 볼 수 없다).

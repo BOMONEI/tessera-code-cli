@@ -8,9 +8,21 @@ import type { Decision, Sequenced, SessionList, SessionState, StoredSession } fr
  */
 
 /** What the API serves: the daemon's open sessions. */
+/** 데몬이 소유한 SessionController 또는 TUI 소켓 프록시 — 세션 조작에 필요한 표면만 */
+export interface SessionLike {
+  state(): SessionState;
+  subscribe(fn: (e: Sequenced) => void): () => void;
+  events(after?: number): { events: Sequenced[]; reset: boolean };
+  send(text: string): unknown;
+  interrupt(): unknown;
+  answer(id: string, decision: Decision): boolean;
+  choose(id: string, index: number): Promise<boolean>;
+  close(): Promise<void>;
+}
+
 export interface Hub {
-  list(): SessionList;
-  get(id: string): SessionController | undefined;
+  list(): SessionList | Promise<SessionList>;
+  get(id: string): SessionLike | undefined;
   /** Opens a session in `cwd` (must be under a root), resuming `resume` when given. */
   open(cwd: string | undefined, resume?: string): Promise<SessionState>;
   close(id: string): Promise<void>;
@@ -39,7 +51,7 @@ const DECISIONS: Decision[] = ['allow-once', 'allow-session', 'allow-always', 'd
 const SESSION_ROUTE = /^\/api\/sessions\/([\w-]+)\/(events|send|interrupt|permission|choose|close)$/;
 
 /** The session whose event stream `path` asks for (GET /api/sessions/:id/events), or undefined for other routes. */
-export function eventsRoute(hub: Hub, method: string, path: string): SessionController | undefined {
+export function eventsRoute(hub: Hub, method: string, path: string): SessionLike | undefined {
   const m = SESSION_ROUTE.exec(new URL(path, 'http://x').pathname);
   if (method !== 'GET' || m?.[2] !== 'events') return undefined;
   const session = hub.get(m[1]!);
@@ -52,7 +64,7 @@ export async function callApi(hub: Hub, devices: Devices, req: ApiRequest): Prom
   const url = new URL(req.path, 'http://x');
   const path = url.pathname;
   const { method, body } = req;
-  if (method === 'GET' && path === '/api/sessions') return hub.list();
+  if (method === 'GET' && path === '/api/sessions') return await hub.list();
   if (method === 'POST' && path === '/api/sessions') {
     return badRequest(hub.open(typeof body.cwd === 'string' && body.cwd ? body.cwd : undefined, typeof body.resume === 'string' ? body.resume : undefined));
   }
@@ -95,7 +107,7 @@ export async function callApi(hub: Hub, devices: Devices, req: ApiRequest): Prom
  * Sends a session's stream to `write`: the current state, the recorded events after `after` (with `reset` first when
  * older ones were dropped), then live events. Returns the function that stops it.
  */
-export function streamEvents(session: SessionController, after: number | undefined, write: (e: Sequenced) => void): () => void {
+export function streamEvents(session: SessionLike, after: number | undefined, write: (e: Sequenced) => void): () => void {
   // Subscribe before reading the record so nothing falls between the two; drop duplicates by seq.
   let sent = after ?? 0;
   const live: Sequenced[] = [];

@@ -13,6 +13,8 @@ import { bold, colorDiff, cyan, dim, formatClock, formatTiming, formatTokens, fo
 export class Repl {
   private rl: Interface;
   private abort?: AbortController;
+  /** 마지막 이벤트가 text였는지 — 문단 띄우기 결정 */
+  private inText = false;
 
   constructor(private app: App) {
     this.rl = createInterface({
@@ -67,6 +69,9 @@ export class Repl {
 
   async start(initialPrompt?: string): Promise<void> {
     const { agent } = this.app;
+    // TUI 프로세스 제어 소켓: serve 데몬이 이 TUI의 라이브 세션을 병합·중계한다
+    const { startLiveControl } = await import('../remote/liveControl.js');
+    startLiveControl(this.app);
     const info = [
       `${bold('tessera-code')} ${dim(`v${VERSION}`)}`,
       dim('Fast, precise coding agent'),
@@ -78,6 +83,12 @@ export class Repl {
     for (let i = 0; i < Math.max(icon.length, info.length); i++) stdout.write(`  ${icon[i] ?? (icon.length ? ' '.repeat(12) : '')}   ${info[i] ?? ''}\n`);
     stdout.write(dim(`session ${agent.sessionId} · ${this.app.apiKeySource ? `key from ${this.app.apiKeySource}` : 'no API key: /auth <key>'} · /help for commands\n`));
     if (agent.messages.length) stdout.write(dim(`(resumed ${agent.messages.length} messages)\n`));
+
+    // 원격(liveControl) 주도 턴의 이벤트도 TUI에 렌더한다 — 양쪽에서 같은 대화를 본다.
+    const renderPassive = (ev: import('../agent/agent.js').AgentEvent): void => {
+      if (!this.abort) this.renderEvent(ev); // 사용자 턴 중이면 이미 자기 렌더가 보고 있다
+    };
+    this.app.onPassiveEvents?.(renderPassive);
 
     this.rl.on('SIGINT', () => {
       if (this.abort) {
@@ -114,41 +125,48 @@ export class Repl {
     this.rl.close();
   }
 
-  private async turn(input: string): Promise<void> {
+  /** 이벤트 1건을 TUI에 렌더 (사용자 턴과 원격 턴이 공유) */
+  private renderEvent = (ev: import('../agent/agent.js').AgentEvent): void => {
     const { agent } = this.app;
-    this.abort = new AbortController();
-    let inText = false;
-    try {
-      for await (const ev of this.app.run(input, this.abort.signal)) {
-        switch (ev.type) {
-          case 'text':
-            if (!inText) stdout.write('\n');
-            inText = true;
-            stdout.write(ev.text);
-            break;
-          case 'reasoning':
-            break;
-          case 'tool-call':
-            inText = false;
+    if (!this.inText) {
+      if (ev.type === 'text') stdout.write('\n');
+      this.inText = ev.type === 'text';
+    }
+    switch (ev.type) {
+      case 'text':
+        stdout.write(ev.text);
+        break;
+      case 'reasoning':
+        break;
+      case 'tool-call':
+        this.inText = false;
             stdout.write(`\n${cyan('●')} ${toolLabel(ev.name, ev.input)}\n`);
             break;
-          case 'tool-result':
-            stdout.write(dim(toolPreview(ev.output).replace(/^/gm, '  ')) + '\n');
-            break;
-          case 'turn-finish':
-            stdout.write(`\n${dim(`${formatTiming(ev)} · ${formatUsage(ev.usage)} · context ${formatTokens(agent.contextTokens)}/${formatTokens(agent.contextLimit)} · ${formatClock()}`)}\n`);
-            break;
-          case 'info':
-            stdout.write(dim(`${ev.text}\n`));
-            break;
-          case 'compacted':
-            stdout.write(dim(`(context compacted from ${formatTokens(ev.before)} tokens)\n`));
-            break;
-          case 'error':
-            stdout.write(`\n${red(`✗ ${ev.message}`)}\n`);
-            break;
-        }
-      }
+      case 'tool-result':
+        stdout.write(dim(toolPreview(ev.output).replace(/^/gm, '  ')) + '\n');
+        break;
+      case 'turn-finish':
+        stdout.write(`\n${dim(`${formatTiming(ev)} · ${formatUsage(ev.usage)} · context ${formatTokens(agent.contextTokens)}/${formatTokens(agent.contextLimit)} · ${formatClock()}`)}\n`);
+        this.inText = false;
+        break;
+      case 'info':
+        stdout.write(dim(`${ev.text}\n`));
+        break;
+      case 'compacted':
+        stdout.write(dim(`(context compacted from ${formatTokens(ev.before)} tokens)\n`));
+        break;
+      case 'error':
+        stdout.write(`\n${red(`✗ ${ev.message}`)}\n`);
+        this.inText = false;
+        break;
+    }
+  };
+
+  private async turn(input: string): Promise<void> {
+    this.abort = new AbortController();
+    this.inText = false;
+    try {
+      await this.app.turn(input, this.abort.signal, undefined, (ev) => this.renderEvent(ev));
       if (this.abort.signal.aborted) stdout.write(`\n${yellow('Interrupted.')}\n`);
     } finally {
       this.abort = undefined;

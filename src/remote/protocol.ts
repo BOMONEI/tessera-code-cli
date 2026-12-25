@@ -38,6 +38,8 @@ export type RemoteEvent =
   | { kind: 'closed' };
 
 export interface SessionState {
+  /** 이 세션을 구동하는 주체: 'daemon'(serve가 연 세션) 또는 'tui'(대화형 프로세스가 소유한 라이브 세션) */
+  source?: 'daemon' | 'tui';
   /** The daemon's handle for this session (stays the same across /clear, /new and /resume). */
   id: string;
   /** The stored session's id (changes with /clear, /new and /resume). */

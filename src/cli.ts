@@ -6,6 +6,7 @@ import type { App } from './app.js';
 import { VERSION } from './version.js';
 import type { PromptFn } from './permissions.js';
 import type { TuiBridge } from './ui/tui/App.js';
+import { livePermission } from './remote/liveControl.js';
 // Everything heavier (AI SDK, Ink/React, markdown) is imported where it is needed: `-v`, `sessions` and `-p`
 // should not pay for the TUI, and the TUI modules load while the app is being set up.
 import { dim, formatClock, formatTiming, formatTokens, formatUsage, red, toolLabel, yellow } from './ui/format.js';
@@ -112,7 +113,36 @@ program
     if (opts.print || opts.repl) for (const w of app.warnings) stderr.write(yellow(`⚠ ${w}\n`)); // the TUI shows them in its banner
     if (!app.projectTrusted) stderr.write(yellow('⚠ Ignoring untrusted hooks/MCP servers/allow rules in .tessera/settings.json\n'));
     try {
-      if (opts.print) {
+      /** 권한 요청 레이스: 원격(앱) 답변과 로컬 UI 답변 중 먼저 온 쪽이 이긴다. 원격 구독자가 없으면 로컬만. */
+function permissionRace(req: PromptFn extends (r: infer R) => unknown ? R : never, local: PromptFn): Promise<import('./remote/protocol.js').Decision> {
+  const remote = livePermission.ask?.(req);
+  if (!remote) return local(req);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (d: import('./remote/protocol.js').Decision): void => {
+      if (settled) return;
+      settled = true;
+      resolve(d);
+    };
+    remote.promise.then(done, () => done('deny'));
+    local(req).then(
+      (d) => {
+        if (!settled) {
+          livePermission.cancel?.(remote.id); // 로컬 선승: 앱 쪽 카드 정리(permission-done deny)
+          done(d);
+        }
+      },
+      () => {
+        if (!settled) {
+          livePermission.cancel?.(remote.id);
+          done('deny');
+        }
+      },
+    );
+  });
+}
+
+if (opts.print) {
         await runPrint(app, prompt!);
         await app.close();
         // Don't linger for background work (the API's keep-alive pool, a title generation still streaming): the
@@ -121,12 +151,14 @@ program
       } else if (opts.repl || !process.stdin.isTTY) {
         const { Repl } = await import('./ui/repl.js');
         const repl = new Repl(app);
-        ask = (req) => Repl.ask(repl.readline, req);
+        // 원격 구독자가 있으면 앱에서도 승인 가능(레이스) — 먼저 답한 쪽이 이긴다
+        ask = (req) => permissionRace(req, (r) => Repl.ask(repl.readline, r));
         await repl.start(pickSession ? '/resume' : prompt);
         await app.close();
         process.exit(process.exitCode ?? 0); // as -p: the session is persisted, nothing holds the shell
       } else {
-        ask = (req) => (bridge.ask ? bridge.ask(req) : Promise.resolve('deny'));
+        // 원격 구독자가 있으면 앱에서도 승인 가능(레이스) — 먼저 답한 쪽이 이긴다
+        ask = (req) => permissionRace(req, (r) => (bridge.ask ? bridge.ask(r) : Promise.resolve('deny')));
         const [react, { render }, { TuiRoot }] = await tui!;
         // React is CommonJS: a bundled dynamic import exposes it under `default`.
         const { createElement } = (react as unknown as { default?: typeof react }).default ?? react;
