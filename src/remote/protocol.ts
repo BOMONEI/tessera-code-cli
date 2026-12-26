@@ -7,12 +7,28 @@
 
 export type Decision = 'allow-once' | 'allow-session' | 'allow-always' | 'deny';
 
+/** A file attached to a prompt from the app (POST …/send). Data is base64 without the data: prefix. */
+export interface AttachmentInput {
+  name: string;
+  mime: string;
+  size: number;
+  data: string;
+}
+
+/** An attachment as shown in the user's own message bubble (data echoed only for media, so it can preview). */
+export interface Attachment {
+  name: string;
+  mime: string;
+  size: number;
+  data?: string;
+}
+
 export type RemoteEvent =
   /** The session as it is now; sent first on every connection. */
   | { kind: 'state'; state: SessionState }
   /** The conversation was replaced (/clear, /resume, /rewind): drop everything before this event. */
   | { kind: 'reset' }
-  | { kind: 'user'; text: string }
+  | { kind: 'user'; text: string; attachments?: Attachment[] }
   /** A piece of the answer (several streamed deltas merged). */
   | { kind: 'text'; text: string }
   | { kind: 'reasoning'; text: string }

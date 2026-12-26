@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.29 — 2026-12-27
+
+### Added
+- **The remote app can send files with a prompt.** `POST /api/sessions/:id/send` accepts `attachments`
+  (up to 4 × `{name, mime, size, data}` base64, total data under 1.5 MB). Images/audio/video reach the model
+  as media parts; other files are inlined (first 20k characters) as a `<context>` block for that turn. The
+  `user` event echoes the attachment list so the sender's bubble shows previews (media data only); text
+  files appear as chips. Attachments work only with normal prompts (not `/…`/`!…` commands) and only on
+  sessions opened from the app — TUI sessions refuse them with a 400. A prompt with files always queues
+  behind the running turn instead of steering it.
+
+### Fixed
+- **Resuming a session in the remote app now arrives in one shot instead of trickling.** The daemon used to
+  POST each streamed event to the relay separately, paying a round trip per frame — a long conversation
+  could take minutes. Events produced in the same tick are now sent as one `{id, batch:[{seq,event}…]}`
+  message (capped at 200 frames / 200 KB); a single frame keeps the old `{id, seq, event}` shape.
+
 ## 0.8.28 — 2026-12-26
 
 ### Fixed

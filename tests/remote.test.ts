@@ -15,6 +15,7 @@ type Script = (signal: AbortSignal, app: FakeApp) => AsyncGenerator<AgentEvent>;
 interface FakeApp {
   interjected: string[];
   turns: string[];
+  images: unknown[];
   script: Script;
   app: App;
 }
@@ -23,7 +24,7 @@ const usage = { inputTokens: 1, outputTokens: 2, cacheReadTokens: 0, cost: 0 };
 const finish = (extra: object = {}): AgentEvent => ({ type: 'turn-finish', usage, finishReason: 'stop', elapsedMs: 10, ...extra });
 
 function fakeApp(script: Script): FakeApp {
-  const f: FakeApp = { interjected: [], turns: [], script, app: undefined as unknown as App };
+  const f: FakeApp = { interjected: [], turns: [], images: [], script, app: undefined as unknown as App };
   f.app = {
     agent: {
       sessionId: 'sess-1',
@@ -36,8 +37,9 @@ function fakeApp(script: Script): FakeApp {
     ctx: { cwd: '/work' },
     permissions: { mode: 'default' },
     title: undefined,
-    run: (prompt: string, signal: AbortSignal) => {
+    run: (prompt: string, signal: AbortSignal, images: unknown[] = []) => {
       f.turns.push(prompt);
+      f.images = images;
       return f.script(signal, f);
     },
     shell: async (command: string) => ({ output: `ran ${command}`, code: 0 }),
@@ -198,6 +200,34 @@ describe('SessionController', () => {
     const ev = c.events().events.at(-1)!.event as Extract<RemoteEvent, { kind: 'permission' }>;
     c.answer(ev.id, 'allow-always');
     expect(await answer).toBe('allow-session');
+  });
+
+  it('sends attachments to the model: media as images, other files inline as context, and echoes media data', async () => {
+    const f = fakeApp(async function* () {
+      yield { type: 'text', text: 'ok' };
+      yield finish();
+    });
+    const c = new SessionController(f.app);
+    const png = Buffer.from('fake-png').toString('base64');
+    const txt = Buffer.from('hello file').toString('base64');
+    c.send('see files', [
+      { name: 'shot.png', mime: 'image/png', size: 8, data: png },
+      { name: 'note.txt', mime: 'text/plain', size: 10, data: txt },
+    ]);
+    await until(() => kinds(c).includes('turn-finish'));
+    await waitIdle(c);
+    expect(f.images).toEqual([{ data: png, mediaType: 'image/png' }]);
+    expect(f.turns[0]).toContain('see files');
+    expect(f.turns[0]).toContain('hello file');
+    expect(f.turns[0]).toContain('<context>');
+    expect(c.events().events[0]?.event).toEqual({
+      kind: 'user',
+      text: 'see files',
+      attachments: [
+        { name: 'shot.png', mime: 'image/png', size: 8, data: png },
+        { name: 'note.txt', mime: 'text/plain', size: 10 },
+      ],
+    });
   });
 
   it('replays events after a seq and says when older ones were dropped', () => {

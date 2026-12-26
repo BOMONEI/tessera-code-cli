@@ -1,6 +1,7 @@
 import { ApiError, callApi, eventsRoute, streamEvents, type Hub } from './api.js';
 import { printable, type Devices } from './devices.js';
 import { daemonWelcome, type Channel, type Hello } from './e2e.js';
+import type { Sequenced } from './protocol.js';
 
 /**
  * The daemon's side of the relay (relay.ts): one outbound event stream from the relay, a handshake per browser
@@ -26,6 +27,11 @@ const MAX_CONNECTIONS = 32;
 const HANDSHAKE_MS = 10_000;
 /** Messages waiting to go out on one connection (a stalled relay or browser): beyond this it is closed. */
 const MAX_QUEUED = 1000;
+/** 한 배치(채널 메시지 1개)에 싣는 스트림 이벤트 상한.
+ *  relay는 POST 1건 = 메시지 1개라, 이벤트마다 POST하면 replay가 왕복시간×N만큼 늘어진다.
+ *  (relay의 MAX_BODY=2MB보다 충분히 작게 — 실을 때마다 base64+봉인이 붙는다) */
+const MAX_BATCH_FRAMES = 200;
+const MAX_BATCH_BYTES = 200_000;
 
 interface Connection {
   channel?: Channel;
@@ -37,6 +43,9 @@ interface Connection {
   streams: Map<string, () => void>;
   /** Incoming messages are handled one at a time, in order (decryption checks the counter). */
   inbox: Promise<unknown>;
+  /** 아직 reply로 안 나간 스트림 이벤트 — 같은 tick에 쌓인 것끼리 한 메시지로 묶는다. */
+  pending: Map<string, { frames: Array<{ seq: number; event: unknown }>; bytes: number }>;
+  pendingTimer?: ReturnType<typeof setImmediate>;
 }
 
 interface Request {
@@ -85,10 +94,40 @@ export function startLink(opts: LinkOptions): Link {
   };
   const reply = (connId: string, c: Connection, message: object) => send(connId, c, () => c.channel!.seal(message));
 
+  /** 쌓인 스트림 이벤트를 flush: 1건이면 기존 형식, 여러 건이면 {id, batch:[{seq,event}…]} 한 메시지. */
+  function flushPending(connId: string, c: Connection): void {
+    if (c.pendingTimer) {
+      clearImmediate(c.pendingTimer);
+      c.pendingTimer = undefined;
+    }
+    if (c.pending.size === 0) return;
+    const pending = c.pending;
+    c.pending = new Map();
+    for (const [streamId, q] of pending) {
+      if (q.frames.length === 1) reply(connId, c, { id: streamId, seq: q.frames[0]!.seq, event: q.frames[0]!.event });
+      else reply(connId, c, { id: streamId, batch: q.frames });
+    }
+  }
+
+  /** 스트림 이벤트를 같은 tick 분량끼리 모아 배치로 보낸다 (재개 replay처럼 몰려오는 이벤트는 POST 1~몇 번에 끝). */
+  function queueFrame(connId: string, c: Connection, streamId: string, e: Sequenced): void {
+    let q = c.pending.get(streamId);
+    if (!q) {
+      q = { frames: [], bytes: 0 };
+      c.pending.set(streamId, q);
+    }
+    q.frames.push({ seq: e.seq, event: e.event });
+    q.bytes += JSON.stringify(e).length;
+    if (q.frames.length >= MAX_BATCH_FRAMES || q.bytes >= MAX_BATCH_BYTES) return flushPending(connId, c);
+    if (!c.pendingTimer) c.pendingTimer = setImmediate(() => flushPending(connId, c));
+  }
+
   function drop(connId: string): void {
     const c = connections.get(connId);
     if (!c) return;
     clearTimeout(c.timer);
+    if (c.pendingTimer) clearImmediate(c.pendingTimer);
+    c.pending.clear();
     for (const stop of c.streams.values()) stop();
     connections.delete(connId);
   }
@@ -137,6 +176,7 @@ export function startLink(opts: LinkOptions): Link {
     if (req.cancel) {
       c.streams.get(id)?.();
       c.streams.delete(id);
+      c.pending.delete(id);
       return;
     }
     try {
@@ -147,7 +187,7 @@ export function startLink(opts: LinkOptions): Link {
         c.streams.get(id)?.();
         let unsub: (() => void) | undefined;
         unsub = streamEvents(session, typeof req.after === 'number' ? req.after : undefined, (e) => {
-          reply(connId, c, { id, seq: e.seq, event: e.event });
+          queueFrame(connId, c, id, e);
           // The session ended: drop the subscription so it cannot hold the (closed) controller alive.
           if (e.event.kind === 'closed' && unsub) {
             unsub();
@@ -212,7 +252,7 @@ export function startLink(opts: LinkOptions): Link {
               }
               const connId = m.conn;
               const timer = setTimeout(() => connections.get(connId)?.channel || close(connId), HANDSHAKE_MS);
-              connections.set(connId, { outbox: Promise.resolve(), inbox: Promise.resolve(), streams: new Map(), timer, queued: 0 });
+              connections.set(connId, { outbox: Promise.resolve(), inbox: Promise.resolve(), streams: new Map(), timer, queued: 0, pending: new Map() });
             } else if (m.type === 'close') drop(m.conn);
             else {
               const c = connections.get(m.conn);

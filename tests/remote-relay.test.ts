@@ -111,11 +111,22 @@ async function connectDevice(base: string, daemonId: string, daemonPub: string, 
   }
   const channel: Channel = await finish(reply);
   let sends = Promise.resolve();
+  type Frame = { id: string; status?: number; body?: unknown; error?: string; seq?: number; event?: RemoteEvent };
+  /** {id, batch:[{seq,event}…]} 한 메시지로 묶여 온 스트림 이벤트를 단일 프레임으로 풀어 준다 (link.ts flushPending). */
+  const queued: Frame[] = [];
   return {
     raw,
     close: () => ac.abort(),
     request: (msg: object) => (sends = sends.then(async () => send(await channel.seal(msg)))),
-    receive: async () => channel.open<{ id: string; status?: number; body?: unknown; error?: string; seq?: number; event?: RemoteEvent }>(await next()),
+    receive: async (): Promise<Frame> => {
+      if (queued.length) return queued.shift()!;
+      const m = await channel.open<Frame & { batch?: Array<{ seq: number; event: RemoteEvent }> }>(await next());
+      if (Array.isArray(m.batch)) {
+        for (const f of m.batch) queued.push({ id: m.id, seq: f.seq, event: f.event });
+        return queued.shift()!;
+      }
+      return m;
+    },
   };
 }
 

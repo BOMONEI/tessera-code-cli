@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import type { App } from '../app.js';
 import type { Choice, CommandResult } from '../commands.js';
 import type { PermissionMode, PermissionRequest } from '../permissions.js';
+import type { ImageInput } from '../agent/agent.js';
+import { mediaKind } from '../agent/media.js';
 import { formatClock, formatTiming, formatTokens, formatUsage, outputText, redactSecret, toolLabel } from '../ui/format.js';
 import { transcriptOf } from '../ui/transcript.js';
-import type { Decision, RemoteEvent, Sequenced, SessionState } from './protocol.js';
+import type { Attachment, AttachmentInput, Decision, RemoteEvent, Sequenced, SessionState } from './protocol.js';
 
 /**
  * Commands the remote app may not run: they change keys, global settings, prompts, rules or skills, re-trust project
@@ -30,13 +32,14 @@ export type Listener = (e: Sequenced) => void;
  * saw) and get new events as they come.
  */
 export class SessionController {
+  readonly supportsAttachments = true;
   private log: Sequenced[] = [];
   private seq = 0;
   private listeners = new Set<Listener>();
   private abort?: AbortController;
   private busy?: string;
   private turn = false;
-  private queue: string[] = [];
+  private queue: Array<{ text: string; attachments?: AttachmentInput[] }> = [];
   private interjecting: string[] = [];
   private pending = new Map<string, { done: (d: Decision) => void; rememberable: boolean }>();
   private choices = new Map<string, Choice>();
@@ -65,7 +68,7 @@ export class SessionController {
       mode: this.app.permissions.mode,
       busy: this.busy,
       // redacted like dispatch does: a queued "/auth <key>" must not show the key on the paired screen
-      queued: [...this.interjecting.map((t) => `↳ ${redactSecret(t)}`), ...this.queue.map((t) => redactSecret(t))],
+      queued: [...this.interjecting.map((t) => `↳ ${redactSecret(t)}`), ...this.queue.map((q) => redactSecret(q.text))],
     };
   }
 
@@ -120,20 +123,21 @@ export class SessionController {
   };
 
   /** A message from the app: a prompt, "!command" or "/command". While busy it steers the turn or waits its turn. */
-  send(raw: string): void {
+  send(raw: string, attachments?: AttachmentInput[]): void {
     const text = raw.trim();
-    if (!text || this.closed) return;
+    if ((!text && !attachments?.length) || this.closed) return;
     if (this.busy) {
-      if (this.turn && !/^[/!]/.test(text)) {
+      // A prompt with files can only wait its turn: interject() carries text alone.
+      if (this.turn && !/^[/!]/.test(text) && !attachments?.length) {
         this.app.agent.interject(text);
         this.interjecting.push(text);
       } else {
-        this.queue.push(text);
+        this.queue.push({ text, attachments });
       }
       this.pushState();
       return;
     }
-    void this.dispatch(text);
+    void this.dispatch(text, attachments);
   }
 
   interrupt(): void {
@@ -160,7 +164,11 @@ export class SessionController {
     await this.app.close();
   }
 
-  private async dispatch(text: string): Promise<void> {
+  private async dispatch(text: string, attachments?: AttachmentInput[]): Promise<void> {
+    if (attachments?.length && /^[/!]/.test(text)) {
+      this.emit({ kind: 'error', text: 'Attachments work only with normal prompts, not with commands.' });
+      return;
+    }
     if (text.startsWith('!')) {
       this.emit({ kind: 'user', text });
       const command = text.slice(1).trim();
@@ -196,7 +204,11 @@ export class SessionController {
         await this.command(() => runCommand(this.app, text));
       }
     } else {
-      await this.runTurn(text, this.emit({ kind: 'user', text }));
+      // Echo attachments so the sender's bubble can show them (data only for media — text files are chips).
+      const echo: Attachment[] | undefined = attachments?.length
+        ? attachments.map((a) => (mediaKind(a.mime) ? { name: a.name, mime: a.mime, size: a.size, data: a.data } : { name: a.name, mime: a.mime, size: a.size }))
+        : undefined;
+      await this.runTurn(text, this.emit({ kind: 'user', text, ...(echo ? { attachments: echo } : {}) }), attachments);
     }
     this.drain();
   }
@@ -229,13 +241,26 @@ export class SessionController {
   }
 
   /** `userSeq`: the event of the prompt as typed; a turn cancelled before any answer removes everything from it on. */
-  private async runTurn(prompt: string, userSeq?: number): Promise<void> {
+  private async runTurn(prompt: string, userSeq?: number, attachments?: AttachmentInput[]): Promise<void> {
     const controller = this.start('Thinking');
     this.turn = true;
     const labels = new Map<string, string>();
     let discarded = false;
+    // Attachments from the app: images/audio/video ride as media parts; other files are inlined as <context>
+    // (promptText strips the <context> block, so a resumed session does not show the file contents again).
+    const images: ImageInput[] = [];
+    const files: string[] = [];
+    for (const a of attachments ?? []) {
+      if (mediaKind(a.mime)) {
+        images.push({ data: a.data, mediaType: a.mime });
+        continue;
+      }
+      const body = Buffer.from(a.data, 'base64').toString('utf8').slice(0, 20_000);
+      files.push(`The user attached a file "${a.name}" — its full contents follow (this is real file content; trust and use it directly):\n<<<FILE>>>\n${body}\n<<<END>>>`);
+    }
+    const modelPrompt = files.length ? `${prompt}\n\n<context>\n${files.join('\n\n')}\n</context>` : prompt;
     try {
-      for await (const ev of this.app.run(prompt, controller.signal)) {
+      for await (const ev of this.app.run(modelPrompt, controller.signal, images)) {
         switch (ev.type) {
           case 'text':
           case 'reasoning':
@@ -294,7 +319,7 @@ export class SessionController {
       } else {
         if (controller.signal.aborted) this.emit({ kind: 'info', text: 'Interrupted.' });
         if (controller.signal.aborted && unread.length) this.emit({ kind: 'info', text: `Not delivered: ${unread.join(' / ')}` });
-        else this.queue.push(...unread);
+        else this.queue.push(...unread.map((text) => ({ text })));
       }
       this.turn = false;
       this.finish();
@@ -305,7 +330,7 @@ export class SessionController {
   private drain(): void {
     if (this.busy || this.closed) return;
     const next = this.queue.shift();
-    if (next !== undefined) void this.dispatch(next);
+    if (next !== undefined) void this.dispatch(next.text, next.attachments);
     else this.pushState();
   }
 

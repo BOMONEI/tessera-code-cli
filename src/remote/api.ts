@@ -1,6 +1,10 @@
 import type { SessionController } from './controller.js';
 import type { Devices } from './devices.js';
-import type { Decision, Sequenced, SessionList, SessionState, StoredSession } from './protocol.js';
+import type { AttachmentInput, Decision, Sequenced, SessionList, SessionState, StoredSession } from './protocol.js';
+
+/** Attachment limits for a prompt from the app (base64 total stays well under the relay's 2 MB POST body). */
+export const MAX_ATTACHMENTS = 4;
+export const MAX_ATTACHMENT_DATA = 1_500_000;
 
 /**
  * The remote API's routes, independent of how requests arrive: the local HTTP server (server.ts) and the end-to-end
@@ -13,7 +17,9 @@ export interface SessionLike {
   state(): SessionState;
   subscribe(fn: (e: Sequenced) => void): () => void;
   events(after?: number): { events: Sequenced[]; reset: boolean };
-  send(text: string): unknown;
+  send(text: string, attachments?: AttachmentInput[]): unknown;
+  /** File attachments are supported (serve-opened sessions; TUI sessions take text only). */
+  supportsAttachments?: boolean;
   interrupt(): unknown;
   answer(id: string, decision: Decision): boolean;
   choose(id: string, index: number): Promise<boolean>;
@@ -84,10 +90,14 @@ export async function callApi(hub: Hub, devices: Devices, req: ApiRequest): Prom
   const session = hub.get(id);
   if (!session) throw new ApiError(404, 'No such session (it was closed or the server restarted).');
   switch (action) {
-    case 'send':
+    case 'send': {
       if (typeof body.text !== 'string') throw new ApiError(400, 'text is required');
-      session.send(body.text);
+      const attachments = parseAttachments(body.attachments);
+      if (attachments && !session.supportsAttachments)
+        throw new ApiError(400, 'file attachments are not supported for this session (only sessions opened from the app)');
+      session.send(body.text, attachments);
       return {};
+    }
     case 'interrupt':
       session.interrupt();
       return {};
@@ -129,6 +139,31 @@ export function streamEvents(session: SessionLike, after: number | undefined, wr
   }
   replaying = false;
   return unsubscribe;
+}
+
+/** Validates a prompt's attachments: at most MAX_ATTACHMENTS of {name, mime, size, data(base64)}. */
+function parseAttachments(value: unknown): AttachmentInput[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) throw new ApiError(400, 'attachments must be an array');
+  if (value.length > MAX_ATTACHMENTS) throw new ApiError(400, `at most ${MAX_ATTACHMENTS} attachments`);
+  const out: AttachmentInput[] = [];
+  let total = 0;
+  for (const item of value) {
+    const o = item as Record<string, unknown> | null;
+    if (
+      !o ||
+      typeof o !== 'object' ||
+      typeof o.name !== 'string' ||
+      typeof o.mime !== 'string' ||
+      typeof o.data !== 'string' ||
+      typeof o.size !== 'number'
+    )
+      throw new ApiError(400, 'each attachment must be {name, mime, size, data}');
+    total += o.data.length;
+    out.push({ name: o.name.slice(0, 200), mime: o.mime.slice(0, 100), size: o.size, data: o.data });
+  }
+  if (total > MAX_ATTACHMENT_DATA) throw new ApiError(400, 'attachments are too large');
+  return out.length ? out : undefined;
 }
 
 /** A directory the client named that is missing or not allowed is the client's error, not the server's. */
