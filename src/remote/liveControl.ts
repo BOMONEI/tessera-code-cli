@@ -222,10 +222,35 @@ export function startLiveControl(app: App): void {
       };
     }
     if (method === 'GET' && /^\/api\/sessions\/[\w-]+\/events$/.test(p)) {
-      // 구독: replay(ring에서 after 이후) → live push
+      // 구독: 이전 대화 합성(after=0일 때) → ring replay → live push
       const after = Number(url.searchParams.get('after') ?? 0) || 0;
       subscribers.add(s);
       streaming.set(s, reqId);
+      // 구독 시작: 현재 상태 → 이전 대화 합성(after=0) → ring replay → live push
+      s.write(
+        JSON.stringify({
+          id: reqId,
+          seq: 0,
+          event: {
+            kind: 'state',
+            state: {
+              id: app.agent.sessionId,
+              session: app.agent.sessionId,
+              cwd: app.ctx.cwd,
+              title: app.title ?? undefined,
+              model: app.agent.model.id,
+              busy: app.isBusy?.() ? 'turn' : undefined,
+              source: 'tui',
+              mode: 'default',
+              queued: 0,
+            },
+          },
+        }) + '\n',
+      );
+      if (after === 0) {
+        for (const item of synthHistory(app))
+          s.write(JSON.stringify({ id: reqId, seq: item.seq, event: item.event }) + '\n');
+      }
       for (const item of ring) {
         if (item.seq > after) s.write(JSON.stringify({ id: reqId, seq: item.seq, event: item.event }) + '\n');
       }
@@ -266,6 +291,50 @@ export function startLiveControl(app: App): void {
     }
     throw { status: 405, message: 'Method not allowed' } as { status: number; message: string };
   }
+}
+
+/** 이전 대화 합성: agent.messages를 RemoteEvent로 변환 — 구독 직후 replay용 (seq는 음수, 라이브 seq와 충돌 없음) */
+function synthHistory(app: App): Sequenced[] {
+  const out: Sequenced[] = [];
+  let n = 0;
+  const push = (event: Record<string, unknown>): void => {
+    out.push({ seq: --n, event });
+  };
+  const textOf = (v: unknown): string => {
+    if (typeof v === 'string') return v;
+    if (v && typeof v === 'object') {
+      const o = v as { type?: string; value?: unknown };
+      if (o.type === 'text') return String(o.value ?? '');
+      return JSON.stringify(v);
+    }
+    return String(v ?? '');
+  };
+  for (const m of app.agent.messages) {
+    const role = (m as { role?: string }).role;
+    const content = (m as { content?: unknown }).content;
+    if (role === 'user') {
+      push({ kind: 'user', text: typeof content === 'string' ? content : JSON.stringify(content) });
+    } else if (role === 'assistant' && Array.isArray(content)) {
+      for (const part of content as Array<{ type?: string; text?: string; toolName?: string; toolCallId?: string; input?: unknown }>) {
+        if (part.type === 'reasoning' && part.text) push({ kind: 'reasoning', text: part.text });
+        else if (part.type === 'text' && part.text) push({ kind: 'text', text: part.text });
+        else if (part.type === 'tool-call')
+          push({ kind: 'tool', id: part.toolCallId ?? '', label: `${part.toolName ?? 'tool'}(${summarize(part.input)})` });
+      }
+    } else if (role === 'tool' && Array.isArray(content)) {
+      for (const part of content as Array<{ type?: string; toolCallId?: string; toolName?: string; output?: unknown }>) {
+        if (part.type === 'tool-result')
+          push({ kind: 'tool-result', id: part.toolCallId ?? '', label: `${part.toolName ?? 'tool'}`, output: textOf(part.output), isError: false });
+      }
+    }
+  }
+  return out;
+}
+
+function summarize(input: unknown): string {
+  if (!input || typeof input !== 'object') return '';
+  const s = JSON.stringify(input);
+  return s.length > 60 ? s.slice(0, 60) + '…' : s;
 }
 
 /** 데몬 쪽: 살아 있는 TUI 레지스트리 항목 (만료분은 파일까지 지운다) */

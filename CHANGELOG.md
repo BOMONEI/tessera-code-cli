@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.28 — 2026-12-26
+
+### Fixed
+- **The remote app now shows the conversation that happened before it connected.** Subscribing to a live TUI
+  session used to replay only what the control ring had (events since the TUI started) and sent nothing at all
+  for an idle session. Subscribing now answers with a state event first, then synthesizes the session's prior
+  conversation (`agent.messages` → user/reasoning/tool/tool-result events, negative seqs that never collide
+  with live ones) before the live stream.
+
 ## 0.8.27 — 2026-12-26
 
 ### Changed
