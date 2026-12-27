@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.32 — 2026-12-27
+
+### Fixed
+- **`/sync login` without a URL now signs in to the tessera app.** It used to fall back to
+  `http://127.0.0.1:8000` even though every account lives on the tessera platform, so the server address had
+  to be typed by hand. The bare command now uses `DEFAULT_ACCOUNT_SERVER`
+  (`https://tessera.20120816.xyz`) — the same default as the `/serve` registration flow. An explicit URL
+  still wins, and a saved account's server still takes precedence over the default.
+
 ## 0.8.31 — 2026-12-27
 
 ### Fixed

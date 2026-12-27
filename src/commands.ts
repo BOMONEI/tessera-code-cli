@@ -43,6 +43,7 @@ import {
   secretsIn,
   unpackSecrets,
 } from './account.js';
+import { DEFAULT_ACCOUNT_SERVER } from './remote/register.js';
 
 export interface CommandResult {
   output?: string;
@@ -971,15 +972,15 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
             ],
             async select(i) {
               if (i === 0) return runCommand(app, '/sync login');
-              if (i === 1) return { input: 'sync login ', output: 'Type the server URL after "sync login" and press enter (https://… or http://127.0.0.1:8000).' };
+              if (i === 1) return { input: 'sync login ', output: `Type the server URL after "sync login" and press enter (default: ${DEFAULT_ACCOUNT_SERVER}).` };
               return runCommand(app, `/sync ${['', '', 'push', 'pull', 'logout'][i]}`);
             },
           },
         };
       }
       if (sub === 'login') {
-        const server = normalizeServer(extra || a?.server || 'http://127.0.0.1:8000');
-        if (!/^https?:\/\//.test(server)) return { output: 'The server needs http(s):// — e.g. /sync login https://your-domain or http://127.0.0.1:8000.' };
+        const server = normalizeServer(extra || a?.server || DEFAULT_ACCOUNT_SERVER);
+        if (!/^https?:\/\//.test(server)) return { output: 'The server needs http(s):// — e.g. /sync login https://your-domain.' };
         try {
           const account = await loginAccount(server);
           await saveAccount(app.config, account);
