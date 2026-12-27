@@ -13,7 +13,23 @@ import type { Attachment, AttachmentInput, Decision, RemoteEvent, Sequenced, Ses
  * settings, or act on this computer's desktop. (A paired device can still run any shell line with "!": pairing is
  * the boundary; these keep the setup of the computer itself out of a remote session's reach.)
  */
-const BLOCKED_COMMANDS = new Set(['auth', 'prompt', 'providers', 'permissions', 'copy', 'exit', 'command', 'agents']);
+const BLOCKED_COMMANDS = new Set([
+  'auth',
+  'prompt',
+  'providers',
+  'permissions',
+  'copy',
+  'exit',
+  'command',
+  'agents',
+  // /serve stops the serve on its port — inside a remote session that is this very daemon (relay link, sessions
+  // and all): the closest /serve came to working was killing the computer's connection. /update installs a new
+  // version for a TUI restart, and /login + /forget change the computer's saved credentials.
+  'serve',
+  'update',
+  'login',
+  'forget',
+]);
 /** Subcommands blocked remotely: skills are installed for every project (and re-trust project settings); a reload
  * would start MCP servers added to the project since it was trusted. */
 const BLOCKED_SUBCOMMANDS: Record<string, RegExp> = { skill: /^(new|install|remove)\b/i, mcp: /^reload\b/i };
@@ -223,6 +239,11 @@ export class SessionController {
       return;
     } finally {
       this.finish();
+    }
+    if (r.exit || r.restart) {
+      // A command may still ask the process to quit or relaunch (TUI behavior); a remote session can neither.
+      this.emit({ kind: 'error', text: 'That command restarts or closes the computer process; run it on the computer.' });
+      return;
     }
     if (r.reload) {
       this.emit({ kind: 'reset' });

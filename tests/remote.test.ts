@@ -177,6 +177,23 @@ describe('SessionController', () => {
     ]);
   });
 
+  it('refuses host-management commands: /serve must never kill the daemon serving the remote session', async () => {
+    const f = fakeApp(async function* () {});
+    const c = new SessionController(f.app);
+    for (const cmd of ['/serve', '/update', '/login', '/forget openai']) {
+      c.send(cmd);
+      await waitIdle(c);
+    }
+    const errors = c.events().events.filter((e) => e.event.kind === 'error').map((e) => (e.event as { text: string }).text);
+    expect(errors).toEqual([
+      '/serve is not available remotely; run it on the computer.',
+      '/update is not available remotely; run it on the computer.',
+      '/login is not available remotely; run it on the computer.',
+      '/forget is not available remotely; run it on the computer.',
+    ]);
+    expect(c.state().busy).toBeUndefined();
+  });
+
   it('switches the mode for the session only, never to bypass, and refuses commands that change this computer', async () => {
     const f = fakeApp(async function* () {});
     const c = new SessionController(f.app);

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.31 — 2026-12-27
+
+### Fixed
+- **A slash command typed in the remote app can no longer kill the computer's connection.** `/serve` was allowed
+  from a remote session, and it stops whatever serve holds the port — which, when the command came in through
+  that serve, was the daemon running it: the process terminated mid-command, the relay link and every open
+  session went with it, and the PC could not be reached until serve was started again by hand. `serve`,
+  `update`, `login` and `forget` are now refused remotely like the other host-setup commands (they manage this
+  computer's daemon, installation or saved credentials — run them on the computer), and a command result that
+  asks the process to exit or restart is not acted on in a remote session.
+
 ## 0.8.30 — 2026-12-27
 
 ### Fixed
