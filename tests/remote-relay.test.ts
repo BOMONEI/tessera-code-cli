@@ -152,6 +152,7 @@ describe('relay and link', () => {
       },
       close: async () => {},
       summaries: () => [],
+      diffs: () => [],
     } as unknown as App;
     const session = new SessionController(app);
     const hub: Hub = {

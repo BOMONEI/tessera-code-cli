@@ -109,6 +109,8 @@ export interface App {
   saveState(): Promise<void>;
   /** Finished turns' timing summaries (⏱ …); restored on resume. */
   summaries(): Array<{ index: number; text: string }>;
+  /** File diffs produced by turns; restored on resume. */
+  diffs(): Array<{ index: number; path: string; diff: string }>;
   /** Per-session memory notes (/memo); injected into every prompt. */
   memos(): string[];
   addMemo(text: string): Promise<void>;
@@ -298,7 +300,13 @@ export async function createApp(opts: AppOptions): Promise<App> {
   const permissions = new PermissionManager(config.allow, opts.prompt, opts.permissionMode ?? config.permissionMode, (rule) =>
     addProjectAllowRule(opts.cwd, rule),
   );
-  const ctx: ToolContext = { cwd: opts.cwd, permissions, readFiles: new Map(), onDiff: opts.onDiff, beforeWrite: (abs) => checkpoints.beforeWrite(abs) };
+  // Diffs of the running turn are buffered here so they can be saved with the turn (shown again on resume).
+  let diffSink: ((path: string, diff: string) => void) | undefined;
+  const onDiff = (path: string, diff: string): void => {
+    diffSink?.(path, diff);
+    opts.onDiff?.(path, diff);
+  };
+  const ctx: ToolContext = { cwd: opts.cwd, permissions, readFiles: new Map(), onDiff, beforeWrite: (abs) => checkpoints.beforeWrite(abs) };
   // Skills are looked up when used, so ones installed or edited meanwhile are picked up; the project's own only when trusted.
   // Skills the user turned off in config ("skills": { name: false }) are invisible everywhere: the prompt, the
   // skill tool and /skills.
@@ -627,6 +635,8 @@ export async function createApp(opts: AppOptions): Promise<App> {
       const firstTurn = !agent.messages.length && !title;
       let started = false;
       let summary: Extract<AgentEvent, { type: 'turn-finish' }> | undefined;
+      const turnDiffs: Array<{ path: string; diff: string }> = [];
+      diffSink = (path, diff) => turnDiffs.push({ path, diff });
       try {
         // MCP servers still starting: wait a little for them (their tools belong to this turn), but never for a slow
         // or dead one (its connect timeout is 15 s): the turn goes on with what is connected, the rest come next time.
@@ -687,11 +697,16 @@ export async function createApp(opts: AppOptions): Promise<App> {
           failures.push(`saving the undo checkpoints failed: ${(e as Error).message}`);
         }
         try {
-          if (summary) await store.addSummary(agent.messages.length, `${formatTiming(summary)}${summary.stopNote ? ` · ${summary.stopNote}` : ''} · ${formatUsage(summary.usage)} · ${formatClock()}`);
+          if (summary) {
+            await store.addSummary(agent.messages.length, `${formatTiming(summary)}${summary.stopNote ? ` · ${summary.stopNote}` : ''} · ${formatUsage(summary.usage)} · ${formatClock()}`);
+            // Diffs are remembered with the turn so resuming shows the change cards again.
+            for (const d of turnDiffs) await store.addDiff(agent.messages.length, d.path, d.diff);
+          }
           await saveState();
         } catch (e) {
           failures.push(`saving the session state failed: ${(e as Error).message}`);
         }
+        diffSink = undefined;
         if (failures.length) stderr.write(`⚠ ${failures.join(' · ')}\n`);
         running = false;
         currentAbort = undefined;
@@ -754,6 +769,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     },
     saveState,
     summaries: () => store.summaries,
+    diffs: () => store.diffs,
     memos: () => store.memos,
     addMemo: (text) => store.addMemo(text),
     removeMemo: (index) => store.removeMemo(index),

@@ -193,7 +193,7 @@ function initialItems(core: Core, width: number, notices: string[], whatsNew?: W
   if (whatsNew) {
     items.push({ id: nextId++, kind: 'changelog', version: whatsNew.version, from: whatsNew.from, count: whatsNew.count, markdown: whatsNew.sections.map((s) => s.markdown).join('\n\n') });
   }
-  for (const e of transcriptOf(agent.messages, 30, core.summaries())) {
+  for (const e of transcriptOf(agent.messages, 30, core.summaries(), core.diffs())) {
     items.push(e.kind === 'assistant' ? { id: nextId++, kind: 'assistant', markdown: e.text } : { id: nextId++, ...e });
   }
   for (const text of notices) items.push({ id: nextId++, kind: 'info', text });

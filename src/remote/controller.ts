@@ -347,10 +347,11 @@ export class SessionController {
 
   /** Recorded history of a resumed or replaced conversation. */
   private history(): void {
-    for (const e of transcriptOf(this.app.agent.messages, 30, this.app.summaries())) {
+    for (const e of transcriptOf(this.app.agent.messages, 30, this.app.summaries(), this.app.diffs())) {
       if (e.kind === 'user') this.emit({ kind: 'user', text: e.text });
       else if (e.kind === 'assistant') this.emit({ kind: 'markdown', text: e.text });
       else if (e.kind === 'tool') this.emit({ kind: 'tool-result', id: '', label: e.label, output: cut(e.output), isError: e.isError ?? false });
+      else if (e.kind === 'diff') this.emit({ kind: 'diff', path: e.path, diff: cut(e.diff) });
       else this.emit({ kind: 'info', text: e.text });
     }
   }

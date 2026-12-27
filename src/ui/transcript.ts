@@ -8,6 +8,7 @@ export type TranscriptEntry =
   | { kind: 'user'; text: string }
   | { kind: 'assistant'; text: string }
   | { kind: 'tool'; label: string; fullLabel?: string; output: string; lines?: number; isError?: boolean }
+  | { kind: 'diff'; path: string; diff: string }
   | { kind: 'info'; text: string };
 
 const COMPACTED = 'This session continues from an earlier conversation that was compacted.';
@@ -22,16 +23,27 @@ function outputValue(output: unknown): { text: unknown; isError: boolean } {
 
 /**
  * Rebuilds what the user saw from stored messages; shows only the last `maxTurns` prompts. `summaries` are finished
- * turns' timing lines (⏱ …), inserted after the turn they describe (`index` is the history length after that turn).
+ * turns' timing lines (⏱ …) and `diffs` the changes those turns wrote (shown before the summary), inserted after the
+ * turn they describe (`index` is the history length after that turn).
  */
-export function transcriptOf(messages: ModelMessage[], maxTurns = 30, summaries: ReadonlyArray<{ index: number; text: string }> = []): TranscriptEntry[] {
+export function transcriptOf(
+  messages: ModelMessage[],
+  maxTurns = 30,
+  summaries: ReadonlyArray<{ index: number; text: string }> = [],
+  diffs: ReadonlyArray<{ index: number; path: string; diff: string }> = [],
+): TranscriptEntry[] {
   const out: TranscriptEntry[] = [];
   const labels = new Map<string, { label: string; fullLabel?: string }>();
   let turns = 0;
   let skipAck = false;
-  let pos = 0; // position in `messages`: a summary whose index is reached sits before the next message
+  let pos = 0; // position in `messages`: a summary/diff whose index is reached sits before the next message
   let si = 0;
+  let di = 0;
   const flushSummaries = () => {
+    while (di < diffs.length && diffs[di]!.index <= pos) {
+      const d = diffs[di++]!;
+      out.push({ kind: 'diff', path: d.path, diff: d.diff });
+    }
     while (si < summaries.length && summaries[si]!.index <= pos) out.push({ kind: 'info', text: summaries[si++]!.text });
   };
   for (const m of messages) {

@@ -44,6 +44,7 @@ function fakeApp(script: Script): FakeApp {
     },
     shell: async (command: string) => ({ output: `ran ${command}`, code: 0 }),
     summaries: () => [],
+    diffs: () => [],
     close: async () => {},
   } as unknown as App;
   return f;

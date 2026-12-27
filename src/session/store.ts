@@ -50,6 +50,8 @@ type Record =
   | { type: 'rewind'; turn: number }
   /** A finished turn's timing line (⏱ …); `index` is the history length after that turn. */
   | { type: 'turn-summary'; index: number; text: string; at: string }
+  /** A file diff produced during a turn (shown after the turn's tool results on resume); same anchor as summaries. */
+  | { type: 'diff'; index: number; path: string; diff: string; at: string }
   /** A per-session memory note the user saved with /memo. */
   | { type: 'memo'; text: string; at: string }
   | { type: 'memo-remove'; index: number }
@@ -74,6 +76,8 @@ export interface LoadedSession {
   checkpoints: Checkpoint[];
   /** Finished turns' timing lines (⏱ …), anchored to the history length after each turn. */
   summaries: Array<{ index: number; text: string }>;
+  /** File diffs produced by turns, anchored like the summaries. */
+  diffs: Array<{ index: number; path: string; diff: string }>;
   /** Per-session memory notes (/memo), kept across history resets. */
   memos: string[];
 }
@@ -123,7 +127,7 @@ export function promptText(m: ModelMessage): string {
 }
 
 export function parseSession(raw: string): LoadedSession {
-  const out: LoadedSession = { messages: [], checkpoints: [], summaries: [], memos: [] };
+  const out: LoadedSession = { messages: [], checkpoints: [], summaries: [], diffs: [], memos: [] };
   for (const line of raw.split('\n')) {
     const rec = parseLine(line);
     if (!rec) continue;
@@ -134,6 +138,7 @@ export function parseSession(raw: string): LoadedSession {
       case 'reset':
         out.messages = [...rec.messages];
         out.summaries = []; // the history was replaced (rewind, compaction): the summaries have no place any more
+        out.diffs = [];
         break;
       case 'title':
         out.title = rec.title;
@@ -157,6 +162,9 @@ export function parseSession(raw: string): LoadedSession {
       case 'turn-summary':
         out.summaries.push({ index: rec.index, text: rec.text });
         break;
+      case 'diff':
+        out.diffs.push({ index: rec.index, path: rec.path, diff: rec.diff });
+        break;
       case 'memo':
         out.memos.push(rec.text);
         break;
@@ -174,6 +182,8 @@ export class SessionStore {
   readonly blobDir: string;
   /** Finished turns' timing lines, kept current by load(), addSummary() and sync()'s reset branch. */
   summaries: Array<{ index: number; text: string }> = [];
+  /** File diffs produced by turns, kept current like the summaries. */
+  diffs: Array<{ index: number; path: string; diff: string }> = [];
   /** Per-session memory notes (/memo); user-saved, so they survive history resets. */
   memos: string[] = [];
   private savedCount = 0;
@@ -219,6 +229,7 @@ export class SessionStore {
     if (agent.generation !== this.savedGeneration || agent.messages.length < this.savedCount) {
       await this.append({ type: 'reset', messages: await this.dehydrate(agent.messages), at: new Date().toISOString() });
       this.summaries = []; // the history was replaced: earlier summaries no longer have a place
+      this.diffs = [];
       this.savedCount = agent.messages.length;
       this.savedGeneration = agent.generation;
       // The replaced history's image blobs and the checkpoints a rewind dropped are unreferenced now.
@@ -280,6 +291,12 @@ export class SessionStore {
     await this.append({ type: 'turn-summary', index, text, at: new Date().toISOString() });
   }
 
+  /** Remembers a turn's file diff so a resumed session can show it again. */
+  async addDiff(index: number, path: string, diff: string): Promise<void> {
+    this.diffs = [...this.diffs, { index, path, diff }];
+    await this.append({ type: 'diff', index, path, diff, at: new Date().toISOString() });
+  }
+
   /** Stores a file's pre-edit content; returns the blob name. */
   async saveBlob(content: Buffer): Promise<string> {
     const name = createHash('sha256').update(content).digest('hex').slice(0, 32);
@@ -326,10 +343,11 @@ export class SessionStore {
 
   /** Reads the whole session. Call adopt() once the agent holds the loaded history. */
   async load(): Promise<LoadedSession> {
-    const loaded = existsSync(this.path) ? parseSession(await readFile(this.path, 'utf8')) : { messages: [], checkpoints: [], summaries: [], memos: [] };
+    const loaded = existsSync(this.path) ? parseSession(await readFile(this.path, 'utf8')) : { messages: [], checkpoints: [], summaries: [], diffs: [], memos: [] };
     if (loaded.state) this.savedState = JSON.stringify(loaded.state);
     this.savedSystem = loaded.system;
     this.summaries = loaded.summaries;
+    this.diffs = loaded.diffs;
     this.memos = loaded.memos;
     loaded.messages = await this.rehydrate(loaded.messages);
     return loaded;

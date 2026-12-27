@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.30 — 2026-12-27
+
+### Fixed
+- **Resuming a session now shows the file diffs its turns wrote.** Diffs used to exist only in the live stream
+  (the `onDiff` callback), so a resumed session — in the TUI or in the remote app — rebuilt its history with
+  tool results but no change cards, and turns run from the app left no trace of what they edited. Each turn's
+  diffs are now saved with it (`{type:"diff"}` records next to the turn summary, cleared when the history is
+  replaced by rewind/compaction) and replayed after the turn's tool entries: the TUI prints `diff` items and
+  the remote controller emits `diff` events so the app shows its `✎ path` cards again. Turns recorded before
+  this change have no saved diffs to restore.
+
 ## 0.8.29 — 2026-12-27
 
 ### Added

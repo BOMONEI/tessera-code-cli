@@ -148,6 +148,17 @@ describe('session store', () => {
     expect((await new SessionStore(store.cwd, store.sessionId).load()).summaries).toEqual([]);
   });
 
+  it('stores turn diffs with the turn and drops them when the history is replaced', async () => {
+    const { store } = project();
+    await store.sync({ messages: [user('a'), assistant('b')], generation: 0 });
+    await store.addDiff(2, 'src/a.ts', '@@ -1 +1 @@\n-a\n+b');
+    const loaded = await new SessionStore(store.cwd, store.sessionId).load();
+    expect(loaded.diffs).toEqual([{ index: 2, path: 'src/a.ts', diff: '@@ -1 +1 @@\n-a\n+b' }]);
+    await store.sync({ messages: [user('a')], generation: 1 });
+    expect(store.diffs).toEqual([]);
+    expect((await new SessionStore(store.cwd, store.sessionId).load()).diffs).toEqual([]);
+  });
+
   it('starts a new line after a truncated record instead of corrupting the next one', async () => {
     const { store } = project();
     await store.sync({ messages: [user('a')], generation: 0 });
@@ -328,6 +339,24 @@ describe('transcript replay', () => {
     const trimmed = transcriptOf(messages, 1, summaries);
     expect(trimmed.map((e) => e.kind)).toEqual(['info', 'user', 'assistant', 'info']);
     expect(trimmed.at(-1)).toEqual({ kind: 'info', text: '⏱ 2.0s' });
+  });
+
+  it('replays stored turn diffs before the turn summary and drops diffs from hidden turns', () => {
+    const messages: ModelMessage[] = [user('q1'), assistant('a1'), user('q2'), assistant('a2')];
+    const summaries = [
+      { index: 2, text: '⏱ 1.0s' },
+      { index: 4, text: '⏱ 2.0s' },
+    ];
+    const diffs = [
+      { index: 2, path: 'a.ts', diff: '@@ -1 +1 @@\n-a\n+b' },
+      { index: 4, path: 'b.ts', diff: '@@ -1 +1 @@\n-c\n+d' },
+    ];
+    const full = transcriptOf(messages, 30, summaries, diffs);
+    expect(full.map((e) => e.kind)).toEqual(['user', 'assistant', 'diff', 'info', 'user', 'assistant', 'diff', 'info']);
+    expect(full[2]).toEqual({ kind: 'diff', path: 'a.ts', diff: '@@ -1 +1 @@\n-a\n+b' });
+    const trimmed = transcriptOf(messages, 1, summaries, diffs);
+    expect(trimmed.map((e) => e.kind)).toEqual(['info', 'user', 'assistant', 'diff', 'info']);
+    expect(trimmed[3]).toEqual({ kind: 'diff', path: 'b.ts', diff: '@@ -1 +1 @@\n-c\n+d' });
   });
 });
 
