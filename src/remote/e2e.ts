@@ -89,6 +89,20 @@ export async function pairingProof(secret: string, devicePub: string, daemonPub:
   return toB64(await hmac(secret, enc.encode(`${PROTOCOL}|pair|${devicePub}|${daemonPub}|${name}`)));
 }
 
+/**
+ * Proof that the connecting device holds the account's user key: HMAC over the account key's public key, this
+ * device's public key and the daemon's, keyed by the user key's secret. The daemon never sees the secret — it
+ * forwards the proof to the account server, which holds it (see tessera-app /api/agents/authorize).
+ */
+export async function accountProof(
+  secret: string,
+  userPub: string,
+  devicePub: string,
+  daemonPub: string,
+): Promise<string> {
+  return toB64(await hmac(secret, enc.encode(`${PROTOCOL}|acct|${userPub}|${devicePub}|${daemonPub}`)));
+}
+
 /** Constant-time comparison of two strings of the same alphabet. */
 export function sameString(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
@@ -162,6 +176,10 @@ export interface Hello {
   nonce: string;
   /** First connection only: binds `device` to the daemon (see pairingProof). */
   proof?: string;
+  /** Account login: the account's user key public key (same shape as `device`). */
+  acct?: string;
+  /** Account login: HMAC proof over the user key (see accountProof), verified by the account server. */
+  acct_proof?: string;
   /** Shown in the device list. */
   name?: string;
 }
@@ -178,11 +196,17 @@ export interface Welcome {
 export async function deviceHello(
   device: CryptoKeyPair,
   daemonPub: string,
-  opts: { pairingSecret?: string; name?: string } = {},
+  opts: {
+    pairingSecret?: string;
+    name?: string;
+    /** Account login: the user key pair (public key + its secret) the account server issued for this account. */
+    account?: { publicKey: string; secret: string };
+  } = {},
 ): Promise<{ hello: Hello; finish: (w: Welcome) => Promise<Channel> }> {
   const ephemeral = await generateKeyPair(false);
   const nonce = random(16);
   const devicePub = await exportPublic(device.publicKey);
+  const account = opts.account;
   const hello: Hello = {
     type: 'hello',
     v: PROTOCOL,
@@ -190,6 +214,12 @@ export async function deviceHello(
     ephemeral: await exportPublic(ephemeral.publicKey),
     nonce: toB64(nonce),
     ...(opts.pairingSecret ? { proof: await pairingProof(opts.pairingSecret, devicePub, daemonPub, opts.name ?? '') } : {}),
+    ...(account
+      ? {
+          acct: account.publicKey,
+          acct_proof: await accountProof(account.secret, account.publicKey, devicePub, daemonPub),
+        }
+      : {}),
     ...(opts.name ? { name: opts.name } : {}),
   };
   return {

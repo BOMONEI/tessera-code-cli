@@ -6,7 +6,7 @@ import type { App } from '../src/app.js';
 import type { AgentEvent } from '../src/agent/agent.js';
 import { SessionController } from '../src/remote/controller.js';
 import { Devices } from '../src/remote/devices.js';
-import { daemonWelcome, deviceHello, exportPublic, generateKeyPair, keyId, pairingProof, type Channel, type Welcome } from '../src/remote/e2e.js';
+import { accountProof, daemonWelcome, deviceHello, exportPublic, generateKeyPair, keyId, pairingProof, type Channel, type Welcome } from '../src/remote/e2e.js';
 import { startLink } from '../src/remote/link.js';
 import type { RemoteEvent } from '../src/remote/protocol.js';
 import { startRelay } from '../src/remote/relay.js';
@@ -67,12 +67,30 @@ describe('end-to-end encryption', () => {
     expect(named.hello.proof).toBe(await pairingProof('code-1', named.hello.device, daemonPub, 'my phone'));
     expect(named.hello.proof).not.toBe(await pairingProof('code-1', named.hello.device, daemonPub, 'evil\x1b]0;x'));
   });
+
+  it('binds the account proof to the user key secret and all three public keys', async () => {
+    const user = await generateKeyPair(false);
+    const userPub = await exportPublic(user.publicKey);
+    const device = await generateKeyPair(false);
+    const devicePub = await exportPublic(device.publicKey);
+    const daemonPub = await exportPublic((await generateKeyPair(true)).publicKey);
+    const proof = await accountProof('user-secret', userPub, devicePub, daemonPub);
+    expect(proof).not.toBe(await accountProof('wrong-secret', userPub, devicePub, daemonPub));
+    expect(proof).not.toBe(await accountProof('user-secret', await exportPublic((await generateKeyPair(false)).publicKey), devicePub, daemonPub));
+    expect(proof).not.toBe(await accountProof('user-secret', userPub, await exportPublic((await generateKeyPair(false)).publicKey), daemonPub));
+    expect(proof).not.toBe(await accountProof('user-secret', userPub, devicePub, await exportPublic((await generateKeyPair(true)).publicKey)));
+    // The hello carries the proof; the daemon never sees the secret, only the proof to forward.
+    const { hello } = await deviceHello(device, daemonPub, { account: { publicKey: userPub, secret: 'user-secret' }, name: 'browser' });
+    expect(hello.acct).toBe(userPub);
+    expect(hello.acct_proof).toBe(proof);
+    expect(hello.proof).toBeUndefined(); // no pairing code involved
+  });
 });
 
 const TOKEN = 'relay-token-0123456789-0123456789-abcdef';
 
 /** A minimal device client (the browser's RelayTransport, without IndexedDB) talking to the relay over fetch. */
-async function connectDevice(base: string, daemonId: string, daemonPub: string, device: CryptoKeyPair, secret?: string) {
+async function connectDevice(base: string, daemonId: string, daemonPub: string, device: CryptoKeyPair, secret?: string, account?: { publicKey: string; secret: string }) {
   const conn = `conn-${Math.random().toString(36).slice(2)}-xxxxxxxx`;
   const ac = new AbortController();
   const res = await fetch(`${base}/relay/c/${daemonId}/stream?conn=${conn}`, { signal: ac.signal });
@@ -102,7 +120,7 @@ async function connectDevice(base: string, daemonId: string, daemonPub: string, 
     const r = await fetch(`${base}/relay/c/${daemonId}/send`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ conn, data }) });
     expect(r.status).toBe(200);
   };
-  const { hello, finish } = await deviceHello(device, daemonPub, secret ? { pairingSecret: secret, name: 'test phone' } : {});
+  const { hello, finish } = await deviceHello(device, daemonPub, secret ? { pairingSecret: secret, name: 'test phone' } : account ? { account, name: 'test browser' } : {});
   await send(JSON.stringify(hello));
   const reply = JSON.parse(await next()) as Welcome | { type: 'error'; error: string };
   if (reply.type === 'error') {
@@ -139,7 +157,7 @@ async function until(cond: () => boolean, ms = 3000): Promise<void> {
 }
 
 describe('relay and link', () => {
-  async function setup() {
+  async function setup(accountAuth?: (req: { acct: string; devicePub: string; proof: string; name: string }) => Promise<boolean>) {
     const relay = await startRelay({ port: 0, token: TOKEN });
     const base = `http://127.0.0.1:${relay.port}`;
     const app = {
@@ -167,7 +185,7 @@ describe('relay and link', () => {
     const daemonPub = await exportPublic(daemonKey.publicKey);
     const daemonId = await keyId(daemonPub);
     const logs: string[] = [];
-    const link = startLink({ relay: base, token: TOKEN, daemonKey, daemonPub, daemonId, hub, devices, log: (l) => logs.push(l) });
+    const link = startLink({ relay: base, token: TOKEN, daemonKey, daemonPub, daemonId, hub, devices, log: (l) => logs.push(l), ...(accountAuth ? { accountAuth } : {}) });
     await until(() => logs.some((l) => l.startsWith('Connected')));
     return {
       base,
@@ -291,5 +309,74 @@ describe('relay and link', () => {
 
   it('requires a long relay token', async () => {
     await expect(startRelay({ port: 0, token: 'short' })).rejects.toThrow(/at least 32/);
+  });
+
+  it('lets the account server approve a connection (hello carries acct/acct_proof, daemon asks accountAuth)', async () => {
+    const user = await generateKeyPair(false);
+    const userPub = await exportPublic(user.publicKey);
+    const asked: Array<{ acct: string; devicePub: string; proof: string; name: string }> = [];
+    const t = await setup(async (req) => {
+      asked.push(req);
+      return true; // the account server (here: the test) says yes
+    });
+    try {
+      const browser = await generateKeyPair(false);
+      const d = await connectDevice(t.base, t.daemonId, t.daemonPub, browser, undefined, { publicKey: userPub, secret: 'user-secret' });
+      if ('error' in d) throw new Error(d.error);
+      // The daemon asked the account server once, with the hello's claims verbatim.
+      expect(asked).toHaveLength(1);
+      expect(asked[0]!.acct).toBe(userPub);
+      expect(asked[0]!.proof).toBe(await accountProof('user-secret', userPub, asked[0]!.devicePub, t.daemonPub));
+      // Approved: the encrypted API works, but the account connection is NOT written to the device list.
+      await d.request({ id: 'a1', method: 'GET', path: '/api/sessions' });
+      expect(await d.receive()).toMatchObject({ id: 'a1', status: 200, body: { roots: ['/work'] } });
+      expect(t.devices.all).toHaveLength(0);
+      expect(t.logs.some((l) => l.includes('Connected through the account'))).toBe(true);
+      d.close();
+    } finally {
+      await t.done();
+    }
+  });
+
+  it('refuses an account connection when the account server says no, and when no accountAuth is wired', async () => {
+    const user = await generateKeyPair(false);
+    const userPub = await exportPublic(user.publicKey);
+    const denied = await setup(async () => false);
+    try {
+      const d = await connectDevice(denied.base, denied.daemonId, denied.daemonPub, await generateKeyPair(false), undefined, { publicKey: userPub, secret: 'user-secret' });
+      expect(d).toEqual({ error: expect.stringMatching(/account sign-in was rejected/) });
+    } finally {
+      await denied.done();
+    }
+    // No accountAuth at all (QR-only daemon): the same hello is refused too.
+    const qrOnly = await setup();
+    try {
+      const d = await connectDevice(qrOnly.base, qrOnly.daemonId, qrOnly.daemonPub, await generateKeyPair(false), undefined, { publicKey: userPub, secret: 'user-secret' });
+      expect(d).toEqual({ error: expect.stringMatching(/account sign-in was rejected/) });
+      expect(qrOnly.devices.all).toHaveLength(0);
+    } finally {
+      await qrOnly.done();
+    }
+  });
+
+  it('re-checks the account on every connection: revoking (accountAuth → false) cuts the next one off', async () => {
+    const user = await generateKeyPair(false);
+    const userPub = await exportPublic(user.publicKey);
+    let allowed = true;
+    const t = await setup(async () => allowed);
+    try {
+      const first = await connectDevice(t.base, t.daemonId, t.daemonPub, await generateKeyPair(false), undefined, { publicKey: userPub, secret: 'user-secret' });
+      if ('error' in first) throw new Error(first.error);
+      await first.request({ id: 'x', method: 'GET', path: '/api/sessions' });
+      expect(await first.receive()).toMatchObject({ id: 'x', status: 200 });
+      first.close();
+      // The account server revoked the key: nothing is stored locally, the next connection is refused at once.
+      allowed = false;
+      expect(await connectDevice(t.base, t.daemonId, t.daemonPub, await generateKeyPair(false), undefined, { publicKey: userPub, secret: 'user-secret' })).toEqual({
+        error: expect.stringMatching(/account sign-in was rejected/),
+      });
+    } finally {
+      await t.done();
+    }
   });
 });

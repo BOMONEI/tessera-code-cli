@@ -10,7 +10,7 @@ import type { Config } from '../src/config.js';
 const home = mkdtempSync(join(tmpdir(), 'tessera-'));
 process.env.TESSERA_HOME = home;
 
-const { registerServeRelay, registerAgent, ensureAccount, AgentRegisterError, DEFAULT_ACCOUNT_SERVER } = await import('../src/remote/register.js');
+const { registerServeRelay, registerAgent, ensureAccount, AgentRegisterError, DEFAULT_ACCOUNT_SERVER, authorizeAccountConnection } = await import('../src/remote/register.js');
 const { DEVICES_FILE } = await import('../src/remote/daemon.js');
 const { Devices } = await import('../src/remote/devices.js');
 
@@ -165,6 +165,45 @@ describe('registerServeRelay', () => {
     expect(DEFAULT_ACCOUNT_SERVER).toBe('https://tessera.20120816.xyz');
     // Without any account the sign-in (and therefore the registration) would target the default server; the
     // login flow itself is covered by ensureAccount above and account.test.ts.
+  });
+});
+
+describe('authorizeAccountConnection (online account check on every connection)', () => {
+  const req = { acct: 'u'.repeat(86), devicePub: 'p'.repeat(86), proof: 'pr'.repeat(20), name: 'browser' };
+
+  it('POSTs the hello claims + daemon id to /api/agents/authorize and returns true only on 200', async () => {
+    const backend = await fakeBackend(() => ({ status: 200, json: { ok: true } }));
+    try {
+      const ok = await authorizeAccountConnection({ server: backend.url, accessToken: 'at-1' } as never, 'd'.repeat(22), req, fetch);
+      expect(ok).toBe(true);
+      const r = backend.seen[0]!;
+      expect(r.url).toBe('/api/agents/authorize');
+      expect(r.method).toBe('POST');
+      expect(r.auth).toBe('Bearer at-1');
+      expect(r.body).toEqual({ acct: req.acct, device_pub: req.devicePub, proof: req.proof, name: req.name, daemon_id: 'd'.repeat(22) });
+    } finally {
+      await close(backend.server);
+    }
+  });
+
+  it('denies on non-200 answers (revoked key, unknown daemon, dead token)', async () => {
+    for (const status of [401, 403, 404, 500]) {
+      const backend = await fakeBackend(() => ({ status, json: {} }));
+      try {
+        expect(await authorizeAccountConnection({ server: backend.url, accessToken: 'at-1' } as never, 'd'.repeat(22), req, fetch)).toBe(false);
+      } finally {
+        await close(backend.server);
+      }
+    }
+  });
+
+  it('denies when the account server is unreachable or answers non-200', async () => {
+    const broken = (async () => {
+      throw new Error('ECONNREFUSED');
+    }) as typeof fetch;
+    expect(await authorizeAccountConnection({ server: 'https://acc.example.com', accessToken: 'at-1' } as never, 'd', req, broken)).toBe(false);
+    const gateway = (async () => new Response(null, { status: 504 })) as typeof fetch;
+    expect(await authorizeAccountConnection({ server: 'https://acc.example.com', accessToken: 'at-1' } as never, 'd', req, gateway)).toBe(false); // 504 ≠ 200 → deny
   });
 });
 

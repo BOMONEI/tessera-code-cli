@@ -1,6 +1,6 @@
 import { ApiError, callApi, eventsRoute, streamEvents, type Hub } from './api.js';
 import { printable, type Devices } from './devices.js';
-import { daemonWelcome, type Channel, type Hello } from './e2e.js';
+import { daemonWelcome, keyId, type Channel, type Hello } from './e2e.js';
 import type { Sequenced } from './protocol.js';
 
 /**
@@ -20,6 +20,14 @@ export interface LinkOptions {
   hub: Hub;
   devices: Devices;
   log: (line: string) => void;
+  /**
+   * Account login: when a hello claims the account's user key (`acct`/`acct_proof`), the daemon asks this —
+   * wired to the account server, which holds the key — whether the account owner may reach this daemon. The
+   * decision is re-made on every connection: nothing is stored locally, so revoking the account or its user key
+   * refuses the next connection at once (an already-open channel lasts until it closes, like any session).
+   * Undefined: account logins are refused (QR only).
+   */
+  accountAuth?: (req: { acct: string; devicePub: string; proof: string; name: string }) => Promise<boolean>;
 }
 
 /** Browser connections at once; a connection that has not shaken hands by then is closed. */
@@ -36,6 +44,8 @@ const MAX_BATCH_BYTES = 200_000;
 interface Connection {
   channel?: Channel;
   device?: string;
+  /** Connected through the account (hello carried `acct`/`acct_proof`, the account server approved) — not in the device list. */
+  account?: boolean;
   timer: ReturnType<typeof setTimeout>;
   queued: number;
   /** Messages go out one at a time, in order (the browser rejects a reordered counter). */
@@ -155,7 +165,35 @@ export function startLink(opts: LinkOptions): Link {
       if (hello.type !== 'hello' || typeof hello.device !== 'string') return refuse(connId, 'Bad handshake');
       const name = typeof hello.name === 'string' ? hello.name : 'phone';
       const device = await opts.devices.verifyKey(hello.device, opts.daemonPub, hello.proof, name).catch(() => undefined);
-      if (!device) return refuse(connId, hello.proof ? 'The pairing code is invalid or expired: press p where `tessera-code serve` runs for a new QR code.' : 'This device is not paired (or was unpaired).');
+      if (!device) {
+        // Account login: the hello claims the account's user key. The account server decides online whether that
+        // key belongs to this daemon's account owner — re-checked on every connection, so revoking the account or
+        // its user key cuts the connection off at its next message. Account connections are not written to the
+        // device list; the id marks them as account-scoped for the API's device field.
+        if (hello.acct && hello.acct_proof && opts.accountAuth) {
+          const ok = await opts
+            .accountAuth({ acct: hello.acct, devicePub: hello.device, proof: hello.acct_proof, name: printable(name) })
+            .catch(() => false);
+          if (ok) {
+            const { welcome, channel } = await daemonWelcome(opts.daemonKey, hello);
+            c.channel = channel;
+            c.account = true;
+            c.device = `acct:${await keyId(hello.acct)}`;
+            clearTimeout(c.timer);
+            send(connId, c, async () => JSON.stringify(welcome));
+            opts.log(`Connected through the account: ${printable(name)}`);
+            return;
+          }
+        }
+        return refuse(
+          connId,
+          hello.proof
+            ? 'The pairing code is invalid or expired: press p where `tessera-code serve` runs for a new QR code.'
+            : hello.acct
+              ? 'The account sign-in was rejected by the account server — sign in again in the tessera app.'
+              : 'This device is not paired (or was unpaired).',
+        );
+      }
       const { welcome, channel } = await daemonWelcome(opts.daemonKey, hello);
       c.channel = channel;
       c.device = device;
@@ -171,7 +209,9 @@ export function startLink(opts: LinkOptions): Link {
       // Tampered, replayed, reordered or missing: the channel can no longer be trusted.
       return close(connId);
     }
-    if (!opts.devices.has(c.device!)) return close(connId); // unpaired meanwhile
+    // Paired devices can be unpaired mid-connection (onRevoke closes them; this is the belt-and-braces check).
+    // Account connections carry a synthetic `acct:` id that is never in the device list — skip the check for them.
+    if (!c.account && !opts.devices.has(c.device!)) return close(connId); // unpaired meanwhile
     const id = String(req.id ?? '');
     if (req.cancel) {
       c.streams.get(id)?.();

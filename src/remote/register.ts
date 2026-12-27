@@ -101,6 +101,38 @@ export async function refreshRegistration(account: AccountState, pairingCode: st
   return registerAgent(account, { daemon_id: daemonId, daemon_pub: daemonPub, name: printable(`${hostname()} · ${platform()}`), pairing_code: pairingCode }, opts.fetch);
 }
 
+/**
+ * Account login, online check: forwards a hello's `acct`/`acct_proof` (plus this daemon's id and the connecting
+ * browser's public key) to the account server, which holds the account's user key and its secret. The server
+ * answers 200 only when the proof verifies against the stored key *and* the daemon belongs to that account —
+ * anything else (offline server, dead token, revoked key, unknown daemon) denies the connection.
+ */
+export async function authorizeAccountConnection(
+  account: AccountState,
+  daemonId: string,
+  req: { acct: string; devicePub: string; proof: string; name: string },
+  fetchFn: typeof fetch = fetch,
+): Promise<boolean> {
+  const server = normalizeServer(account.server);
+  try {
+    const r = await fetchFn(`${server}/api/agents/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${account.accessToken}` },
+      body: JSON.stringify({
+        acct: req.acct,
+        device_pub: req.devicePub,
+        proof: req.proof,
+        name: req.name,
+        daemon_id: daemonId,
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    return r.status === 200;
+  } catch {
+    return false; // unreachable or timed out: deny rather than let an unverified connection through
+  }
+}
+
 /** Everything /serve needs when it has no relay: the account, this computer's daemon key, a one-time pairing code, and the backend's relay. */
 export async function registerServeRelay(config: Config, opts: RegisterOptions = {}): Promise<AgentRegistration & { pairingCode: string }> {
   const account = await ensureAccount(config, opts);

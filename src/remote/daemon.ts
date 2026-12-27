@@ -381,7 +381,25 @@ export async function serve(opts: ServeOptions): Promise<void> {
     const daemonId = await keyId(daemonPub);
     const { url, token } = relayConf;
     relay = {
-      link: startLink({ relay: url, token, daemonKey, daemonPub, daemonId, hub: daemon, devices, log: opts.log }),
+      link: startLink({
+        relay: url,
+        token,
+        daemonKey,
+        daemonPub,
+        daemonId,
+        hub: daemon,
+        devices,
+        log: opts.log,
+        // Account login: a hello claiming the account's user key is decided by the account server (online check
+        // per connection). The saved account is re-read per call so a refreshed token is the one used; with no
+        // account saved (or an unreadable config) account logins are refused and QR pairing is the only way in.
+        accountAuth: async (req) => {
+          const acc = await savedAccount();
+          if (!acc?.accessToken) return false;
+          const { authorizeAccountConnection } = await import('./register.js');
+          return authorizeAccountConnection(acc, daemonId, req, opts.fetch);
+        },
+      }),
       // Everything after "#" stays in the phone: the relay never sees the key or the pairing code.
       // r= 실제 relay 주소(transport) — 호스트는 QR 착지용 테세라 앱 도메인
       pairUrl: (code) => `${DEFAULT_PAIR_HOST}/remote#d=${daemonId}&k=${daemonPub}&p=${code}&r=${encodeURIComponent(url)}`,

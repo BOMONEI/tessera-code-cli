@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.33 — 2026-12-28
+
+### Added
+- **The remote app can reach this computer's sessions by signing in to the account — no QR pairing per
+  browser.** A hello carrying `acct`/`acct_proof` (an HMAC proof made with the account's user-key secret) is
+  now accepted: the daemon forwards it to the account server (`POST /api/agents/authorize`) and completes the
+  connection only when the server approves. The decision is re-made on every connection and nothing is stored
+  locally, so signing out, revoking the user key or removing the device cuts access off from the next
+  connection. QR pairing is unchanged, and account connections do not appear in this computer's device list.
+
 ## 0.8.32 — 2026-12-27
 
 ### Fixed
