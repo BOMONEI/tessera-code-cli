@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.34 — 2026-12-28
+
+### Changed
+- **The sign-in URL is now printed before the browser opens.** `/login <provider>` and `/sync login` write the
+  authorization URL to the terminal and still attempt to open the browser, so the URL can be copied and opened
+  manually when the browser doesn't open itself (headless machines, blocked `open`/`xdg-open`).
+
 ## 0.8.33 — 2026-12-28
 
 ### Added

@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Config } from '../src/config.js';
 import { anthropicFlow, fetchCodexModels, forgetProvider, loginFlow, openaiFlow, pkceChallenge, pkceVerifier, refreshDueProviders, xaiFlow } from '../src/oauth.js';
+
+// openBrowser는 spawn으로 브라우저를 연다 — 테스트에서는 모킹하고 URL 출력만 검증한다.
+const spawnMock = vi.hoisted(() => vi.fn(() => ({ on: () => {}, unref: () => {} })));
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawn: spawnMock };
+});
 
 describe('pkce', () => {
   it('produces a url-safe verifier and its S256 challenge', () => {
@@ -46,6 +53,37 @@ describe('loginFlow', () => {
         timeoutMs: 100,
       }),
     ).rejects.toThrow(/timed out/);
+  });
+
+  it('prints the sign-in URL by default (browser open is best effort)', async () => {
+    const flow = {
+      id: 'fake',
+      name: 'Fake',
+      authorizeUrl: (redirect: string) => `https://example.test/authorize?redirect_uri=${encodeURIComponent(redirect)}`,
+      exchange: async (_code: string, _v: string, _r: string, _s: string, fetchFn?: typeof fetch) => ({ oauth: { accessToken: 'tok', expiresAt: Date.now() + 1000 } }),
+    };
+    const written: string[] = [];
+    const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    try {
+      // 기본 onAuthorize: URL 출력 + 브라우저 열기 시도. 콜백은 루프백으로 즉시 완료시킨다.
+      const done = loginFlow(flow as never, { timeoutMs: 5_000 });
+      const deadline = Date.now() + 5_000;
+      let url = '';
+      while (!url && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+        url = written.join('');
+      }
+      expect(url).toContain('https://example.test/authorize');
+      const redirect = decodeURIComponent(/redirect_uri=([^&\s]+)/.exec(url)![1]!);
+      await fetch(`${redirect}?code=C&state=x`);
+      await done;
+      expect(spawnMock).toHaveBeenCalled(); // 브라우저 열기 시도가 있었다
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

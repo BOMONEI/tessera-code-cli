@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { stdout } from 'node:process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { saveGlobalSetting } from './config.js';
@@ -98,7 +99,8 @@ function loopbackWait(timeoutMs: number, port = 0, pathname = '/callback'): { re
 
 /**
  * Runs one sign-in end to end: loopback server → browser → code → exchange. `onAuthorize` receives the URL
- * (tests drive the callback themselves); by default it opens the browser.
+ * (tests drive the callback themselves); by default it prints the URL and opens the browser — the printed URL
+ * stays available to copy in case the browser doesn't open (headless boxes, blocked `open`/`xdg-open`).
  */
 export async function loginFlow(
   flow: OAuthFlow,
@@ -111,7 +113,10 @@ export async function loginFlow(
   try {
     const redirect = await loop.redirect;
     const url = flow.authorizeUrl(redirect, challenge, state);
-    await (opts.onAuthorize ?? ((u: string) => openBrowser(u)))(url);
+    await (opts.onAuthorize ?? ((u: string) => {
+      stdout.write(`Sign-in URL (opens in your browser; copy it if it doesn't):\n  ${u}\n`);
+      openBrowser(u);
+    }))(url);
     const { code, state: echoed } = await loop.result;
     // A forged loopback hit carries no (or someone else's) state: refuse it when the flow asked to be strict.
     if (flow.requireState && echoed !== verifier) throw new Error('The sign-in response did not echo this session\u2019s state — refusing it. Run /account login again.');
