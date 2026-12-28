@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.35 — 2026-12-28
+
+### Added
+- **The remote app can compact a session's context (`POST /api/sessions/:id/compact`) and pick the permission mode
+  remotely.** `/mode bypass` is now accepted for the session (the saved default is unchanged); `dangerous` stays
+  computer-only because it skips every prompt. `SessionState` now carries `contextTokens`/`contextLimit` so the app
+  can draw the usage bar. TUI sessions answer the compact route with 400 — they compact on the computer.
+
+### Fixed
+- **Permission prompts no longer offer buttons that silently do nothing.** The daemon reported `rememberable` from
+  `!req.sensitive` alone, so a dangerous bash request looked rememberable while `PermissionManager.rememberable()`
+  refused to store the rule; the app's "allow-session"/"allow-always" buttons then answered as allow-once with no
+  feedback. `rememberable` now uses the same condition as the manager, and those decisions downgrade to allow-once.
+
 ## 0.8.34 — 2026-12-28
 
 ### Changed

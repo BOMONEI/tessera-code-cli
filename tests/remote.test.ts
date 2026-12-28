@@ -16,6 +16,7 @@ interface FakeApp {
   interjected: string[];
   turns: string[];
   images: unknown[];
+  compacted: number;
   script: Script;
   app: App;
 }
@@ -24,18 +25,26 @@ const usage = { inputTokens: 1, outputTokens: 2, cacheReadTokens: 0, cost: 0 };
 const finish = (extra: object = {}): AgentEvent => ({ type: 'turn-finish', usage, finishReason: 'stop', elapsedMs: 10, ...extra });
 
 function fakeApp(script: Script): FakeApp {
-  const f: FakeApp = { interjected: [], turns: [], images: [], script, app: undefined as unknown as App };
+  const f: FakeApp = { interjected: [], turns: [], images: [], compacted: 0, script, app: undefined as unknown as App };
   f.app = {
     agent: {
       sessionId: 'sess-1',
       model: { id: 'mock', reasoning: false },
       thinking: false,
       messages: [],
+      contextTokens: 1_000,
+      contextLimit: 100_000,
       interject: (t: string) => void f.interjected.push(t),
       takeInterjections: () => f.interjected.splice(0),
+      compact: async () => {
+        f.compacted += 1;
+        return 'summary';
+      },
     },
     ctx: { cwd: '/work' },
     permissions: { mode: 'default' },
+    store: { sync: async () => {} },
+    listSkills: async () => [],
     title: undefined,
     run: (prompt: string, signal: AbortSignal, images: unknown[] = []) => {
       f.turns.push(prompt);
@@ -173,7 +182,7 @@ describe('SessionController', () => {
     expect(errors).toEqual([
       '/auth is not available remotely; run it on the computer.',
       '/mode dangerous can only be set on the computer.',
-      'Give the mode: /mode default, /mode acceptEdits or /mode plan.',
+      'Give the mode: /mode default, /mode acceptEdits, /mode plan or /mode bypass.',
     ]);
   });
 
@@ -194,18 +203,18 @@ describe('SessionController', () => {
     expect(c.state().busy).toBeUndefined();
   });
 
-  it('switches the mode for the session only, never to bypass, and refuses commands that change this computer', async () => {
+  it('switches the mode for the session only, bypass included, and refuses commands that change this computer', async () => {
     const f = fakeApp(async function* () {});
     const c = new SessionController(f.app);
     for (const cmd of ['/mode plan', '/mode bypass', '/skill install https://example.com/x.git', '/mcp reload', '/agents multi']) {
       c.send(cmd);
       await waitIdle(c);
     }
-    expect(f.app.permissions.mode).toBe('plan');
+    expect(f.app.permissions.mode).toBe('bypass');
     const lines = c.events().events.filter((e) => e.event.kind === 'info' || e.event.kind === 'error').map((e) => (e.event as { text: string }).text);
     expect(lines).toEqual([
       'Permission mode: plan (this session only)',
-      '/mode bypass can only be set on the computer.',
+      'Permission mode: bypass (this session only)',
       '/skill install is not available remotely; run it on the computer.',
       '/mcp reload is not available remotely; run it on the computer.',
       '/agents is not available remotely; run it on the computer.',
@@ -218,6 +227,49 @@ describe('SessionController', () => {
     const ev = c.events().events.at(-1)!.event as Extract<RemoteEvent, { kind: 'permission' }>;
     c.answer(ev.id, 'allow-always');
     expect(await answer).toBe('allow-session');
+  });
+
+  it('never remembers a dangerous bash request, even when the client asks to', async () => {
+    const c = new SessionController(fakeApp(async function* () {}).app);
+    const answer = c.ask({ tool: 'bash', rule: 'bash(rm -rf /tmp/x)', title: 'rm -rf /tmp/x' });
+    const ev = c.events().events.at(-1)!.event as Extract<RemoteEvent, { kind: 'permission' }>;
+    // The app hides "allow-session"/"allow-always" when rememberable is false — the daemon agrees.
+    expect(ev.rememberable).toBe(false);
+    c.answer(ev.id, 'allow-always');
+    expect(await answer).toBe('allow-once');
+    // A sensitive request is never rememberable either, whatever its tool.
+    const sensitive = c.ask({ tool: 'edit', rule: 'edit', title: 'Edit ../x', sensitive: true });
+    const sev = c.events().events.at(-1)!.event as Extract<RemoteEvent, { kind: 'permission' }>;
+    expect(sev.rememberable).toBe(false);
+    c.answer(sev.id, 'allow-session');
+    expect(await sensitive).toBe('allow-once');
+  });
+
+  it('compacts on request and queues the request while busy', async () => {
+    const f = fakeApp(async function* () {});
+    const c = new SessionController(f.app);
+    await c.compact();
+    expect(f.compacted).toBe(1);
+    const out = c.events().events.filter((e) => e.event.kind === 'info').map((e) => (e.event as { text: string }).text);
+    expect(out).toContain('Compacted conversation (was 1k tokens of context).');
+    expect(c.state().contextTokens).toBe(1_000);
+    expect(c.state().contextLimit).toBe(100_000);
+
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const g = fakeApp(async function* () {
+      await gate;
+      yield finish();
+    });
+    const c2 = new SessionController(g.app);
+    c2.send('busy work');
+    await until(() => c2.state().busy === 'Thinking');
+    await c2.compact(); // queued, not run yet
+    expect(g.compacted).toBe(0);
+    expect(c2.state().queued).toEqual(['/compact']);
+    release();
+    await until(() => g.compacted === 1);
+    await waitIdle(c2);
   });
 
   it('sends attachments to the model: media as images, other files inline as context, and echoes media data', async () => {

@@ -21,6 +21,8 @@ export interface SessionLike {
   /** File attachments are supported (serve-opened sessions; TUI sessions take text only). */
   supportsAttachments?: boolean;
   interrupt(): unknown;
+  /** Summarizes the context away (POST …/compact). Absent on sessions that cannot compact from here (TUI). */
+  compact?(): Promise<unknown>;
   answer(id: string, decision: Decision): boolean;
   choose(id: string, index: number): Promise<boolean>;
   close(): Promise<void>;
@@ -54,7 +56,7 @@ export interface ApiRequest {
 }
 
 const DECISIONS: Decision[] = ['allow-once', 'allow-session', 'allow-always', 'deny'];
-const SESSION_ROUTE = /^\/api\/sessions\/([\w-]+)\/(events|send|interrupt|permission|choose|close)$/;
+const SESSION_ROUTE = /^\/api\/sessions\/([\w-]+)\/(events|send|interrupt|compact|permission|choose|close)$/;
 
 /** The session whose event stream `path` asks for (GET /api/sessions/:id/events), or undefined for other routes. */
 export function eventsRoute(hub: Hub, method: string, path: string): SessionLike | undefined {
@@ -101,6 +103,10 @@ export async function callApi(hub: Hub, devices: Devices, req: ApiRequest): Prom
     case 'interrupt':
       session.interrupt();
       return {};
+    case 'compact': {
+      if (!session.compact) throw new ApiError(400, 'this session cannot be compacted from here (TUI sessions compact on the computer)');
+      return badRequest(session.compact());
+    }
     case 'permission': {
       const decision = body.decision as Decision;
       if (!DECISIONS.includes(decision)) throw new ApiError(400, `decision must be one of ${DECISIONS.join(', ')}`);

@@ -71,6 +71,9 @@ export interface SessionState {
   busy?: string;
   /** Messages typed while busy, waiting for the turn to end. */
   queued: string[];
+  /** Context usage so far and the session's cap (auto-compaction triggers below the cap) — the app shows the bar. */
+  contextTokens?: number;
+  contextLimit?: number;
 }
 
 export interface Sequenced {

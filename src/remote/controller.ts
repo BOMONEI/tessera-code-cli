@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { App } from '../app.js';
 import type { Choice, CommandResult } from '../commands.js';
-import type { PermissionMode, PermissionRequest } from '../permissions.js';
+import { isDangerous, type PermissionMode, type PermissionRequest } from '../permissions.js';
 import type { ImageInput } from '../agent/agent.js';
 import { mediaKind } from '../agent/media.js';
 import { formatClock, formatTiming, formatTokens, formatUsage, outputText, redactSecret, toolLabel } from '../ui/format.js';
@@ -33,8 +33,15 @@ const BLOCKED_COMMANDS = new Set([
 /** Subcommands blocked remotely: skills are installed for every project (and re-trust project settings); a reload
  * would start MCP servers added to the project since it was trusted. */
 const BLOCKED_SUBCOMMANDS: Record<string, RegExp> = { skill: /^(new|install|remove)\b/i, mcp: /^reload\b/i };
-/** Permission modes a remote session may switch to (for this session only; the saved default is not changed). */
-const REMOTE_MODES: Record<string, PermissionMode> = { default: 'default', acceptEdits: 'acceptEdits', edit: 'acceptEdits', plan: 'plan' };
+/** Permission modes a remote session may switch to (for this session only; the saved default is not changed).
+ * "dangerous" stays computer-only: it skips every prompt, and nobody is watching the screen remotely. */
+const REMOTE_MODES: Record<string, PermissionMode> = {
+  default: 'default',
+  acceptEdits: 'acceptEdits',
+  edit: 'acceptEdits',
+  plan: 'plan',
+  bypass: 'bypass',
+};
 /** Tool output beyond this is cut for the remote view (the model still got all of it). */
 const MAX_OUTPUT = 20_000;
 /** Streamed text is sent in pieces at most this often. */
@@ -83,6 +90,8 @@ export class SessionController {
       thinkingAuto: agent.model.reasoning && agent.thinking ? agent.thinkingAuto : undefined,
       mode: this.app.permissions.mode,
       busy: this.busy,
+      contextTokens: this.app.agent.contextTokens,
+      contextLimit: this.app.agent.contextLimit,
       // redacted like dispatch does: a queued "/auth <key>" must not show the key on the paired screen
       queued: [...this.interjecting.map((t) => `↳ ${redactSecret(t)}`), ...this.queue.map((q) => redactSecret(q.text))],
     };
@@ -116,14 +125,18 @@ export class SessionController {
       };
       const onAbort = () => done('deny');
       req.signal?.addEventListener('abort', onAbort, { once: true });
-      this.pending.set(id, { done, rememberable: !req.sensitive });
-      this.emit({ kind: 'permission', id, title: req.title, detail: req.detail, tool: req.tool, rememberable: !req.sensitive });
+      // Same condition as PermissionManager.rememberable(): sensitive or dangerous-bash requests are never
+      // remembered, so the app must not offer "allow-session"/"allow-always" for them (it would silently do nothing).
+      const rememberable = !req.sensitive && !(req.tool === 'bash' && isDangerous(req.title));
+      this.pending.set(id, { done, rememberable });
+      this.emit({ kind: 'permission', id, title: req.title, detail: req.detail, tool: req.tool, rememberable });
       this.setBusy('Waiting for approval');
     });
 
   /**
    * Answers a permission prompt; false when it was already answered (by another client) or is unknown. Nothing is
-   * remembered beyond this session from remote (no "always" rules on disk), and sensitive requests not even for it.
+   * remembered beyond this session from remote (no "always" rules on disk), and requests that are never rememberable
+   * (sensitive, or dangerous bash) are downgraded to allow-once.
    */
   answer(id: string, decision: Decision): boolean {
     const p = this.pending.get(id);
@@ -158,6 +171,24 @@ export class SessionController {
 
   interrupt(): void {
     this.abort?.abort();
+  }
+
+  /** Compacts the context like the /compact command does (summary + store sync + result line). Queued while busy. */
+  async compact(): Promise<void> {
+    if (this.closed) return;
+    if (this.busy) {
+      this.queue.push({ text: '/compact' });
+      this.pushState();
+      return;
+    }
+    // Same work as the /compact command (summary + store sync + result line), but interruptible: the abort signal
+    // of this "Running command" step cancels a compaction in progress, like interrupt cancels a turn.
+    await this.command(async () => {
+      const before = this.app.agent.contextTokens;
+      await this.app.agent.compact(undefined, this.abort?.signal);
+      await this.app.store.sync(this.app.agent);
+      return { output: `Compacted conversation (was ${formatTokens(before)} tokens of context).` };
+    });
   }
 
   async choose(id: string, index: number): Promise<boolean> {
@@ -213,7 +244,7 @@ export class SessionController {
           this.emit({ kind: 'info', text: `Permission mode: ${mode} (this session only)` });
           this.pushState();
         } else {
-          this.emit({ kind: 'error', text: args ? `/mode ${args} can only be set on the computer.` : 'Give the mode: /mode default, /mode acceptEdits or /mode plan.' });
+          this.emit({ kind: 'error', text: args ? `/mode ${args} can only be set on the computer.` : 'Give the mode: /mode default, /mode acceptEdits, /mode plan or /mode bypass.' });
         }
       } else {
         const { runCommand } = await import('../commands.js');
