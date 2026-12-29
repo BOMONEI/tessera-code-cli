@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.37 — 2026-12-28
+
+### Added
+- **Command Code requests now carry the zero-data-retention header when the provider is declared `"zdr": true`.**
+  Command Code enforces ZDR per request with the `x-cmd-zdr: 1` header (its Provider API routes only through
+  ZDR-capable upstreams when it is set); previously `"zdr": true` only changed the on-screen ZDR marking for this
+  provider, so requests went out without it. With the header set, a model that has no ZDR-capable upstream fails
+  with `422 (cmd_zdr_no_providers)` instead of silently keeping data — that is the guarantee the flag makes.
+
 ## 0.8.36 — 2026-12-28
 
 ### Changed

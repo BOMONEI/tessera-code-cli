@@ -160,7 +160,7 @@ describe('catalog', () => {
 describe('requests to another provider', () => {
   let server: Server;
   let base = '';
-  const seen: Array<{ path: string; auth?: string; body: Record<string, unknown> }> = [];
+  const seen: Array<{ path: string; auth?: string; zdr?: string; body: Record<string, unknown> }> = [];
   beforeAll(async () => {
     server = createServer((req, res) => {
       let raw = '';
@@ -170,7 +170,7 @@ describe('requests to another provider', () => {
           res.end(JSON.stringify({ data: [{ id: 'qwen3:8b' }, { id: 'llama4' }] }));
           return;
         }
-        seen.push({ path: req.url!, auth: req.headers.authorization, body: JSON.parse(raw) });
+        seen.push({ path: req.url!, auth: req.headers.authorization, zdr: req.headers['x-cmd-zdr'] as string | undefined, body: JSON.parse(raw) });
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ id: 'x', object: 'chat.completion', created: 0, model: 'm', choices: [{ index: 0, message: { role: 'assistant', content: 'hello' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
       });
@@ -189,6 +189,19 @@ describe('requests to another provider', () => {
     expect(req.auth).toBe('Bearer or-key');
     expect(req.body.model).toBe('anthropic/claude-sonnet-4.5');
     expect(req.body.provider).toEqual({ zdr: true, data_collection: 'deny' });
+  });
+
+  it('Command Code with "zdr" sends x-cmd-zdr: 1 on every request; without it, no header', async () => {
+    setProviderSettings({ commandcode: { apiKey: 'cmd-key', baseURL: base, zdr: true } });
+    const model = createModel(findModel([], 'commandcode/deepseek-v4-flash'), { apiKey: 'go-key', sessionId: 's' });
+    expect((await generateText({ model, prompt: 'hi' })).text).toBe('hello');
+    expect(seen.at(-1)!.path).toBe('/v1/chat/completions');
+    expect(seen.at(-1)!.auth).toBe('Bearer cmd-key');
+    expect(seen.at(-1)!.zdr).toBe('1');
+    setProviderSettings({ commandcode: { apiKey: 'cmd-key', baseURL: base } });
+    const plain = createModel(findModel([], 'commandcode/deepseek-v4-flash'), { apiKey: 'go-key', sessionId: 's' });
+    expect((await generateText({ model: plain, prompt: 'hi' })).text).toBe('hello');
+    expect(seen.at(-1)!.zdr).toBeUndefined();
   });
 
   it('local servers need no key, and their models are listed from the server', async () => {

@@ -41,6 +41,16 @@ function withOpenRouterZdr(): typeof fetch {
   };
 }
 
+/** Command Code with "zdr": true: every request carries x-cmd-zdr: 1, so it is routed through ZDR-capable
+ *  upstreams only (a model without one fails with 422 cmd_zdr_no_providers instead of keeping data). */
+function withCommandCodeZdr(): typeof fetch {
+  return (input, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set('x-cmd-zdr', '1');
+    return apiFetch(input, { ...init, headers });
+  };
+}
+
 /** A model of another provider (registry.ts), with that provider's key and protocol. */
 function otherProviderModel(info: ModelInfo): LanguageModel {
   const def = providerDef(info.provider!)!;
@@ -99,7 +109,10 @@ function otherProviderModel(info: ModelInfo): LanguageModel {
         apiKey: key,
         headers,
         includeUsage: true,
-        fetch: def.id === 'openrouter' && settings.zdr ? withOpenRouterZdr() : apiFetch,
+        fetch:
+          def.id === 'openrouter' && settings.zdr ? withOpenRouterZdr()
+          : def.id === 'commandcode' && settings.zdr ? withCommandCodeZdr()
+          : apiFetch,
       }).chatModel(model);
   }
 }
