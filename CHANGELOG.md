@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.36 — 2026-12-28
+
+### Changed
+- **Remote attachments of non-media files now arrive as real files, not inlined text.** Binary formats (pptx, xlsx,
+  pdf) used to be inlined as up to 20k chars of truncated UTF-8 — unusable. Each non-media attachment is now written
+  to a per-session temp directory (file name sanitized, UUID-prefixed) and referenced by path in the prompt, so the
+  model reads it with the read tool when it needs the contents. The temp dir is removed when the session closes.
+  Image/audio/video attachments are unchanged.
+
 ## 0.8.35 — 2026-12-28
 
 ### Added

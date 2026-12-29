@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { request } from 'node:http';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { App } from '../src/app.js';
 import type { AgentEvent } from '../src/agent/agent.js';
 import { SessionController } from '../src/remote/controller.js';
@@ -272,7 +272,7 @@ describe('SessionController', () => {
     await waitIdle(c2);
   });
 
-  it('sends attachments to the model: media as images, other files inline as context, and echoes media data', async () => {
+  it('sends attachments to the model: media as images, other files saved to disk and referenced by path', async () => {
     const f = fakeApp(async function* () {
       yield { type: 'text', text: 'ok' };
       yield finish();
@@ -288,8 +288,14 @@ describe('SessionController', () => {
     await waitIdle(c);
     expect(f.images).toEqual([{ data: png, mediaType: 'image/png' }]);
     expect(f.turns[0]).toContain('see files');
-    expect(f.turns[0]).toContain('hello file');
+    // Non-media files are not inlined anymore: the prompt points at the saved file instead.
+    expect(f.turns[0]).not.toContain('hello file');
     expect(f.turns[0]).toContain('<context>');
+    const match = /saved to (.*?)\. Read it/.exec(f.turns[0] ?? "");
+    expect(match).not.toBeNull();
+    const saved = match![1] ?? "";
+    expect(saved).toContain('note.txt');
+    expect(readFileSync(saved, 'utf8')).toBe('hello file');
     expect(c.events().events[0]?.event).toEqual({
       kind: 'user',
       text: 'see files',
@@ -298,6 +304,29 @@ describe('SessionController', () => {
         { name: 'note.txt', mime: 'text/plain', size: 10 },
       ],
     });
+    // Closing the session removes the attached files.
+    const dir = dirname(saved);
+    await c.close();
+    expect(existsSync(saved)).toBe(false);
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it('strips path components and unsafe characters from attachment names', async () => {
+    const f = fakeApp(async function* () {
+      yield { type: 'text', text: 'ok' };
+      yield finish();
+    });
+    const c = new SessionController(f.app);
+    const data = Buffer.from('x').toString('base64');
+    c.send('tricky', [{ name: '../../etc/passwd', mime: 'text/plain', size: 1, data }]);
+    await until(() => kinds(c).includes('turn-finish'));
+    await waitIdle(c);
+    const match = /saved to (.*?)\. Read it/.exec(f.turns[0] ?? "");
+    expect(match).not.toBeNull();
+    const saved = match![1] ?? "";
+    expect(saved).not.toContain('..');
+    expect(basename(saved)).toContain('passwd');
+    expect(dirname(saved)).not.toContain('etc');
   });
 
   it('replays events after a seq and says when older ones were dropped', () => {

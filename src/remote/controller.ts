@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import type { App } from '../app.js';
 import type { Choice, CommandResult } from '../commands.js';
 import { isDangerous, type PermissionMode, type PermissionRequest } from '../permissions.js';
@@ -69,6 +72,8 @@ export class SessionController {
   private stream?: { kind: 'text' | 'reasoning'; text: string; timer: ReturnType<typeof setTimeout> };
   private diffs: Array<{ path: string; diff: string }> = [];
   private closed = false;
+  /** Per-session temp dir holding files attached from the app (non-media): created on first use, removed on close(). */
+  private attachDir?: string;
   readonly id = randomUUID();
 
   constructor(
@@ -208,6 +213,7 @@ export class SessionController {
     this.flushStream();
     this.emit({ kind: 'closed' }); // open streams end here instead of waiting (and heart-beating) forever
     this.listeners.clear(); // a subscription closure would otherwise retain this controller and its whole log
+    if (this.attachDir) rmSync(this.attachDir, { recursive: true, force: true }); // attached files live only for the session
     await this.app.close();
   }
 
@@ -292,14 +298,25 @@ export class SessionController {
     this.pushState(); // model, mode, title may have changed
   }
 
+  /** Saves a non-media attachment to this session's temp dir and returns its path. The name comes from the app, so it
+   * is stripped to a safe base name and prefixed with a random token (no collisions, no path traversal). */
+  private saveAttachment(a: AttachmentInput): string {
+    if (!this.attachDir) this.attachDir = mkdtempSync(join(tmpdir(), 'tessera-attach-'));
+    const safe = (basename(a.name).replace(/[^\w.\-가-힣]/g, '_').slice(0, 100) || 'attachment').replace(/^_+/, 'file');
+    const file = join(this.attachDir, `${randomUUID().slice(0, 8)}-${safe}`);
+    writeFileSync(file, Buffer.from(a.data, 'base64'));
+    return file;
+  }
+
   /** `userSeq`: the event of the prompt as typed; a turn cancelled before any answer removes everything from it on. */
   private async runTurn(prompt: string, userSeq?: number, attachments?: AttachmentInput[]): Promise<void> {
     const controller = this.start('Thinking');
     this.turn = true;
     const labels = new Map<string, string>();
     let discarded = false;
-    // Attachments from the app: images/audio/video ride as media parts; other files are inlined as <context>
-    // (promptText strips the <context> block, so a resumed session does not show the file contents again).
+    // Attachments from the app: images/audio/video ride as media parts; every other file is saved to a per-session
+    // temp dir and referenced by path (binary formats like pptx/xlsx/pdf can't be inlined as text — the model reads
+    // what it needs with the read tool). Wrapped in <context> so promptText strips it from a resumed session's prompt.
     const images: ImageInput[] = [];
     const files: string[] = [];
     for (const a of attachments ?? []) {
@@ -307,8 +324,8 @@ export class SessionController {
         images.push({ data: a.data, mediaType: a.mime });
         continue;
       }
-      const body = Buffer.from(a.data, 'base64').toString('utf8').slice(0, 20_000);
-      files.push(`The user attached a file "${a.name}" — its full contents follow (this is real file content; trust and use it directly):\n<<<FILE>>>\n${body}\n<<<END>>>`);
+      const file = this.saveAttachment(a);
+      files.push(`The user attached a file "${a.name}" — saved to ${file}. Read it with the read tool when you need its contents (it may be a binary format such as pptx, xlsx or pdf).`);
     }
     const modelPrompt = files.length ? `${prompt}\n\n<context>\n${files.join('\n\n')}\n</context>` : prompt;
     try {
