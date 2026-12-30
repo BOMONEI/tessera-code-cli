@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { readFile, realpath, stat } from 'node:fs/promises';
-import { chmod, mkdir, rename, writeFile } from 'node:fs/promises';
+import { existsSync, unlinkSync } from 'node:fs';
+import { chmod, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { GLOBAL_CONFIG, HOME_DIR, saveGlobalSetting, type AccountState } from '../config.js';
@@ -297,6 +296,12 @@ export class Daemon implements Hub {
       // "dangerous" (no prompts at all) is for someone watching the screen; remotely the guard stays on.
       if (app.permissions.mode === 'dangerous') app.permissions.mode = 'bypass';
       controller = new SessionController(app);
+      // 서브에이전트 보고가 오면 TUI(src/ui/tui/App.tsx)처럼 자동으로 이어서 턴을 시작한다 —
+      // 원격 세션은 여기서 onAutoTurn을 안 심어 보고가 pendingReports에 쌓인 채 다음 사용자
+      // 메시지까지 메인 에이전트가 반응하지 않는 문제가 있었다. controller.autoTurn은 user 버블
+      // 없이 info만 남기고 턴을 시작하며, busy면 건너뛰고(턴 종료 후 maybeAutoTurn이 재호출)
+      // idle이면 즉시 시작한다.
+      app.onAutoTurn = (prompt) => controller.autoTurn(prompt);
       this.sessions.set(controller.id, controller);
       return controller.state();
     } finally {
@@ -333,6 +338,80 @@ export class Daemon implements Hub {
       if (rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))) return real;
     }
     throw new Error(`${path} is outside the allowed directories (${this.roots.join(', ')}); add it to "remote.roots" in ${GLOBAL_CONFIG}.`);
+  }
+}
+
+/**
+ * Test seams of the account token refresh: serve wires them to savedAccount / refreshAccount /
+ * saveGlobalSetting, tests inject fakes (the patterns in tests/serve-start-register.test.ts).
+ */
+export interface AccountTokenRefreshDeps {
+  /** Re-reads the saved account from config.json per call, so a persisted refresh is the one used. */
+  load: () => Promise<AccountState | undefined>;
+  /** Renews the tokens (refreshAccount); undefined or a throw means the old token is kept. */
+  refresh: (acc: AccountState, fetchFn: typeof fetch) => Promise<AccountState | undefined>;
+  /** Persists the renewed account (saveGlobalSetting('account', …)). */
+  save: (acc: AccountState) => Promise<void>;
+  /** The refresh fetch (opts.fetch in serve, the plain fetch in tests). */
+  fetchFn: typeof fetch;
+  log: (line: string) => void;
+}
+
+/**
+ * Single-flight account token refresh: concurrent accountAuth calls landing on an expired token share ONE
+ * refreshAccount fetch — a rotated refresh token must be consumed exactly once — and every caller gets the
+ * same fresh state. A successful refresh is persisted with its failure made loud: config.json losing the
+ * rotated refresh token means the old one is dead, so a save failure logs a re-login warning while the
+ * current session still runs on the fresh in-memory state.
+ */
+export class AccountTokenRefresher {
+  /** One in-flight refresh per account server; joined by every concurrent caller, gone once settled. */
+  private flight = new Map<string, Promise<AccountState>>();
+  /** The newest token state renewed in this process — the only copy left when saving it failed. */
+  private renewed = new Map<string, AccountState>();
+
+  constructor(private deps: AccountTokenRefreshDeps) {}
+
+  /** The account to authorize a connection with, refreshed first when due; undefined = no usable account. */
+  async current(): Promise<AccountState | undefined> {
+    const acc = await this.deps.load();
+    if (!acc?.accessToken) return undefined;
+    if (!accountRefreshDue(acc)) return acc;
+    // Never re-run a refresh with an already-rotated refresh token (the disk copy may be stale when saving
+    // failed): the state renewed here is fresh until it comes due again — then re-login is the only way.
+    const renewed = this.renewed.get(acc.server);
+    if (renewed && !accountRefreshDue(renewed)) return renewed;
+    const pending = this.flight.get(acc.server);
+    if (pending) return pending;
+    const p = this.refreshOnce(acc);
+    this.flight.set(acc.server, p);
+    return p.finally(() => {
+      if (this.flight.get(acc.server) === p) this.flight.delete(acc.server);
+    });
+  }
+
+  private async refreshOnce(acc: AccountState): Promise<AccountState> {
+    // Cap the token refresh at 15s (refreshAccount itself allows 30s): the handshake timer (45s) must cover
+    // the refresh plus the authorize call below (15s), so a slow refresh cannot kill a valid reconnect.
+    const refreshFetch: typeof fetch = (input, init) => this.deps.fetchFn(input, { ...init, signal: AbortSignal.timeout(15_000) });
+    let fresh: AccountState | undefined;
+    try {
+      fresh = await this.deps.refresh(acc, refreshFetch);
+    } catch (e) {
+      this.deps.log(`⚠ account token refresh failed: ${(e as Error).message} — keeping the old token (a refused authorize call denies the connection).`);
+      return acc;
+    }
+    if (!fresh) return acc; // refresh refused/offline: fall through with the old token — a 401 denies it.
+    try {
+      await this.deps.save(fresh);
+      this.renewed.set(fresh.server, fresh);
+    } catch (e) {
+      // The rotated refresh token never reached config.json: once this daemon forgets the in-memory copy,
+      // the old refresh token is already dead — the user must sign in again on this machine.
+      this.renewed.set(fresh.server, fresh);
+      this.deps.log(`⚠ the renewed account token could NOT be saved to ${GLOBAL_CONFIG}: ${(e as Error).message} — this session keeps the fresh token, but run \`/sync login\` (or \`/account login\`) again: the old refresh token no longer works.`);
+    }
+    return fresh;
   }
 }
 
@@ -373,6 +452,13 @@ export async function serve(opts: ServeOptions): Promise<void> {
   }
   // The backend's answer is authoritative when it came; the saved relay is the fallback (and what manual /serve wrote).
   const relayConf = registered?.relay ?? settings.relay ?? DEFAULT_RELAY; // 무계정 기본 relay 폴백
+  const tokens = new AccountTokenRefresher({
+    load: savedAccount,
+    refresh: refreshAccount,
+    save: (fresh) => saveGlobalSetting('account', fresh),
+    fetchFn: opts.fetch ?? fetch,
+    log: opts.log,
+  });
   let relay: { link: Link; pairUrl: (code: string) => string } | undefined;
   if (relayConf) {
     const { startLink } = await import('./link.js');
@@ -395,23 +481,12 @@ export async function serve(opts: ServeOptions): Promise<void> {
         // per connection). The saved account is re-read per call so a refreshed token is the one used; with no
         // account saved (or an unreadable config) account logins are refused and QR pairing is the only way in.
         accountAuth: async (req) => {
-          const acc = await savedAccount();
-          if (!acc?.accessToken) return false;
           // Lazy token refresh: the daemon can be idle for hours, and the access token expires after one hour
-          // (same as app.ts) — renew it when due and persist the new one, so a reconnection after idle still works.
-          let account = acc;
-          if (accountRefreshDue(acc)) {
-            // Cap the token refresh at 15s (refreshAccount itself allows 30s): the handshake timer (45s) must cover
-            // the refresh plus the authorize call below (15s), so a slow refresh cannot kill a valid reconnect.
-            const baseFetch = opts.fetch ?? fetch;
-            const refreshFetch: typeof fetch = (input, init) => baseFetch(input, { ...init, signal: AbortSignal.timeout(15_000) });
-            const fresh = await refreshAccount(acc, refreshFetch);
-            if (fresh) {
-              await saveGlobalSetting('account', fresh).catch(() => {});
-              account = fresh;
-            }
-            // Refresh failed (offline, refused): fall through with the old token — a 401 on the authorize call denies it.
-          }
+          // (same as app.ts) — renew it when due and persist the new one, so a reconnection after idle still
+          // works. Concurrent connections at the expiry moment share ONE refresh (single-flight): a rotated
+          // refresh token is consumed exactly once, never raced.
+          const account = await tokens.current();
+          if (!account?.accessToken) return false;
           const { authorizeAccountConnection } = await import('./register.js');
           return authorizeAccountConnection(account, daemonId, req, opts.fetch);
         },
@@ -420,6 +495,25 @@ export async function serve(opts: ServeOptions): Promise<void> {
       // r= 실제 relay 주소(transport) — 호스트는 QR 착지용 테세라 앱 도메인
       pairUrl: (code) => `${DEFAULT_PAIR_HOST}/remote#d=${daemonId}&k=${daemonPub}&p=${code}&r=${encodeURIComponent(url)}`,
     };
+    // 원격 진단용 상태 파일 — link 스냅샷을 주기적으로 기록해 doctor·`/serve status`(다른 프로세스)가 읽는다.
+    // serve 프로세스가 비정상 종료하면 파일이 갱신되지 않아(updatedAt이 멈춤) 죽었음도 알 수 있다.
+    const statusFile = join(HOME_DIR, 'remote-status.json');
+    const writeStatus = () => {
+      try {
+        writeFile(
+          statusFile,
+          JSON.stringify({ ...relay!.link.status(), relayUrl: url, updatedAt: Date.now() }),
+        ).catch(() => {});
+      } catch {
+        /* 상태 기록 실패는 진단 편의 기능일 뿐 — 동작을 막지 않는다 */
+      }
+    };
+    writeStatus();
+    const statusTimer = setInterval(writeStatus, 5_000);
+    statusTimer.unref();
+    // 종료 시 파일을 지워 "오래된 상태"를 남기지 않는다
+    void unlink(statusFile).catch(() => {}); // 이전 실행의 파일 우선 정리
+    process.once('exit', () => { try { unlinkSync(statusFile); } catch { /* 이미 없음 */ } }); // 정상 종료만 — exit 핸들러는 sync여야 실행된다
   }
   let seeded: string | undefined = opts.pairingCode ?? registered?.pairingCode;
   const pairing = async (intro: string) => {

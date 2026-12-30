@@ -74,6 +74,8 @@ export interface SessionState {
   /** Context usage so far and the session's cap (auto-compaction triggers below the cap) — the app shows the bar. */
   contextTokens?: number;
   contextLimit?: number;
+  /** The last recorded event's seq — the app replays history until it has seen this seq (loading is over). */
+  lastSeq?: number;
 }
 
 export interface Sequenced {

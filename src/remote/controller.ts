@@ -99,6 +99,8 @@ export class SessionController {
       contextLimit: this.app.agent.contextLimit,
       // redacted like dispatch does: a queued "/auth <key>" must not show the key on the paired screen
       queued: [...this.interjecting.map((t) => `↳ ${redactSecret(t)}`), ...this.queue.map((q) => redactSecret(q.text))],
+      // 앱이 히스토리 리플레이를 끝까지 받았는지 판정하는 기준 — 마지막 기록 이벤트의 seq
+      lastSeq: this.seq,
     };
   }
 
@@ -176,6 +178,16 @@ export class SessionController {
 
   interrupt(): void {
     this.abort?.abort();
+  }
+
+  /** 서브에이전트 보고 자동 재개 (app.onAutoTurn → daemon이 호출). 사용자가 보낸 게 아니므로 user 버블 없이
+   *  info만 남기고 턴을 시작한다. busy면 아무것도 안 한다 — 턴이 끝나면 app.ts의 maybeAutoTurn이 다시 호출해
+   *  이때 시작된다(TUI의 autoPending을 턴 종료 후 소비하는 흐름과 동일). 취소 전 답변이 없어도 되돌릴
+   *  사용자 메시지가 없으므로 userSeq는 넘기지 않는다. */
+  autoTurn(prompt: string): void {
+    if (this.busy || this.closed) return;
+    this.emit({ kind: 'info', text: '⟳ subagent finished — the agent continues automatically' });
+    void this.runTurn(prompt).finally(() => this.drain());
   }
 
   /** Compacts the context like the /compact command does (summary + store sync + result line). Queued while busy. */

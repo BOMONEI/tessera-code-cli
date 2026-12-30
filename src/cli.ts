@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command, Option } from 'commander';
 import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { stdout, stderr } from 'node:process';
 import type { App } from './app.js';
 import { VERSION } from './version.js';
@@ -261,9 +262,19 @@ program
   .description('run the remote-control relay on a server (forwards end-to-end encrypted traffic; token in TESSERA_RELAY_TOKEN)')
   .option('--port <port>', 'port to listen on', (v) => Number(v), 8080)
   .option('--host <host>', 'address to listen on (keep 127.0.0.1 behind a TLS proxy such as Caddy)', '127.0.0.1')
-  .action(async (opts: { port: number; host: string }) => {
+  .option('--token-file <path>', 'read the relay token from a file (used when TESSERA_RELAY_TOKEN is not set; e.g. a systemd credential or a chmod 600 file)')
+  .action(async (opts: { port: number; host: string; tokenFile?: string }) => {
     if (!(Number.isInteger(opts.port) && opts.port >= 0 && opts.port <= 65535)) throw new Error('--port must be a port number');
-    const token = process.env.TESSERA_RELAY_TOKEN ?? '';
+    // 토큰 우선순위: TESSERA_RELAY_TOKEN 환경변수 → --token-file → 오류
+    let token = process.env.TESSERA_RELAY_TOKEN ?? '';
+    if (!token && opts.tokenFile) {
+      try {
+        token = (await readFile(opts.tokenFile, 'utf8')).trim();
+      } catch (e) {
+        const err = e as NodeJS.ErrnoException;
+        throw new Error(`Could not read --token-file ${opts.tokenFile}: ${err.code === 'ENOENT' ? 'no such file' : err.message}`);
+      }
+    }
     if (!token) throw new Error('Set TESSERA_RELAY_TOKEN (e.g. `openssl rand -base64 32`); the same value goes into "remote.relay.token" on your computer.');
     const { startRelay } = await import('./remote/relay.js');
     const log = (line: string) => stderr.write(`${new Date().toISOString()} ${line}\n`);

@@ -21,14 +21,21 @@ import { serveStatic, webDir } from './server.js';
 const MAX_BODY = 2_000_000;
 const MAX_DAEMONS = 16;
 const MAX_CONNECTIONS = 32; // per daemon
-const HEARTBEAT_MS = 25_000;
+/** 정상 채널은 10초마다 ping — 앱 idle 75s·데몬 idle 60s 대비 여유 충분, Cloudflare 지터에 정상 채널이 안 끊긴다. */
+export const HEARTBEAT_MS = 10_000;
 /** A browser connection the daemon has not answered by then (no handshake) is closed: idle ones cannot fill the
  *  slots. It must outlast the daemon's handshake window (45s), which includes account approval round trips. */
-const ANSWER_MS = 50_000;
+export const ANSWER_MS = 50_000;
 /** What a browser may send before the daemon answered: a handshake is well under 1 KB. */
 const MAX_BEFORE_ANSWER = 8_000;
 /** A reader this far behind (a stalled stream) is disconnected instead of buffering more. */
 const MAX_BUFFERED = 8_000_000;
+/** Handshake가 끝난(answered) 연결이 이 시간 동안 송수신이 없으면 회수한다: 네트워크 단절로 close 통지 없이 사라진
+ *  브라우저가 슬롯을 영원히 점유해 `429 Too many connections`로 재연결을 막는 일을 방지. relay ping(10s) 9회분이며
+ *  데몬 스트림 idle watchdog(60s)보다 길게 잡아 정상 채널이 지터로 잘리지 않는다 (link.ts의 TTL과 같은 값). */
+export const CONNECTION_TTL_MS = 90_000;
+/** 유휴 연결 회수 검사 주기 (TTL의 1/3 — 검사 3회 안에 TTL 초과를 잡는다). */
+const REAP_INTERVAL_MS = 30_000;
 const ID = /^[\w-]{16,64}$/;
 
 // 브라우저가 tessera.20120816.xyz(원격 메뉴)에서 직접 연결한다: E2E 채널이라
@@ -54,6 +61,8 @@ interface Connection {
   answered: boolean;
   /** Bytes sent to the daemon before that. */
   early: number;
+  /** 마지막 송수신 시각 — answered 연결의 유휴 회수(reaper) 기준. */
+  last: number;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -69,12 +78,14 @@ export interface RelayServer {
 
 const digest = (s: string) => createHash('sha256').update(s).digest();
 
-export async function startRelay(opts: { port: number; host?: string; token: string; log?: (line: string) => void }): Promise<RelayServer> {
+export async function startRelay(opts: { port: number; host?: string; token: string; log?: (line: string) => void; connectionTtlMs?: number; reapIntervalMs?: number }): Promise<RelayServer> {
   if (opts.token.length < 32) throw new Error('The relay token must be at least 32 characters (e.g. `openssl rand -base64 32`).');
   const tokenDigest = digest(opts.token);
   const daemons = new Map<string, Daemon>();
   const dir = webDir();
   const log = opts.log ?? (() => {});
+  const ttl = opts.connectionTtlMs ?? CONNECTION_TTL_MS;
+  const reapMs = opts.reapIntervalMs ?? REAP_INTERVAL_MS;
 
   const sse = (res: ServerResponse) => {
     res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive', 'x-accel-buffering': 'no', ...HEADERS, ...CORS_HEADERS });
@@ -87,6 +98,28 @@ export async function startRelay(opts: { port: number; host?: string; token: str
     if (!res.write(`data: ${data}\n\n`) && res.writableLength > MAX_BUFFERED) res.destroy();
   };
   const toDaemon = (d: Daemon, message: object) => write(d.stream, JSON.stringify(message));
+
+  /** relay 쪽에서 연결을 정리한다: 슬롯에서 지우고, 데몬에 close를 통지한 뒤 브라우저 스트림을 끝낸다.
+   *  E2E 암호 채널은 relay에 없으므로 다른 연결의 채널 상태에는 영향이 없다. */
+  const endConnection = (d: Daemon, conn: string, c: Connection): void => {
+    clearTimeout(c.timer);
+    d.connections.delete(conn);
+    toDaemon(d, { conn, type: 'close' });
+    c.res.end();
+  };
+  /** 슬롯이 가득 찼을 때 가장 오래 유휴인 answered 연결을 회수해 자리를 낸다 (브라우저는 다시 연결해 handshake한다). */
+  const reclaimOldest = (d: Daemon): void => {
+    let oldest: [string, Connection] | undefined;
+    for (const e of d.connections) if (e[1].answered && (!oldest || e[1].last < oldest[1].last)) oldest = e;
+    if (oldest) endConnection(d, oldest[0], oldest[1]);
+  };
+  /** 유휴 회수(reaper): TTL 동안 송수신이 없는 answered 연결을 주기적으로 끊어 슬롯을 되찾는다. */
+  const reaper = setInterval(() => {
+    const now = Date.now();
+    for (const d of daemons.values())
+      for (const [conn, c] of d.connections) if (c.answered && now - c.last >= ttl) endConnection(d, conn, c);
+  }, reapMs);
+  reaper.unref();
 
   const server = createServer((req, res) => {
     handle(req, res).catch((e: unknown) => {
@@ -137,6 +170,7 @@ export async function startRelay(opts: { port: number; host?: string; token: str
         else if (typeof body.data === 'string' && !/[\r\n]/.test(body.data)) {
           conn.answered = true;
           clearTimeout(conn.timer);
+          conn.last = Date.now();
           write(conn.res, body.data);
         } else throw new ApiError(400, 'data (one line) is required');
         return ok(res);
@@ -150,9 +184,12 @@ export async function startRelay(opts: { port: number; host?: string; token: str
       const conn = url.searchParams.get('conn') ?? '';
       if (!ID.test(conn)) throw new ApiError(400, 'Bad connection id');
       if (d.connections.has(conn)) throw new ApiError(409, 'Connection id in use');
-      if (d.connections.size >= MAX_CONNECTIONS) throw new ApiError(429, 'Too many connections');
+      if (d.connections.size >= MAX_CONNECTIONS) {
+        reclaimOldest(d); // 한도에 걸리면 가장 오래 유휴인 answered 슬롯부터 회수해 자리를 낸다
+        if (d.connections.size >= MAX_CONNECTIONS) throw new ApiError(429, 'Too many connections');
+      }
       sse(res);
-      const c: Connection = { res, answered: false, early: 0, timer: setTimeout(() => c.answered || res.end(), ANSWER_MS) };
+      const c: Connection = { res, answered: false, early: 0, last: Date.now(), timer: setTimeout(() => c.answered || res.end(), ANSWER_MS) };
       d.connections.set(conn, c);
       toDaemon(d, { conn, type: 'open' });
       res.on('close', () => {
@@ -173,6 +210,7 @@ export async function startRelay(opts: { port: number; host?: string; token: str
         c.res.end();
         throw new ApiError(413, 'Too much data before the handshake');
       }
+      c.last = Date.now();
       toDaemon(d, { conn, type: 'msg', data: body.data });
       return ok(res);
     }
@@ -195,6 +233,7 @@ export async function startRelay(opts: { port: number; host?: string; token: str
     port: (server.address() as AddressInfo).port,
     close: () =>
       new Promise((resolve) => {
+        clearInterval(reaper);
         for (const [id, d] of daemons) closeDaemon(id, d);
         server.close(() => resolve());
         server.closeAllConnections();

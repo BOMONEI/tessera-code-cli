@@ -338,6 +338,41 @@ describe('SessionController', () => {
     expect(c.events(4).reset).toBe(false);
     expect(c.events(1).reset).toBe(true);
   });
+
+  it('autoTurn runs the turn without a user bubble: info line only, prompt goes to the agent', async () => {
+    let c!: SessionController;
+    const f = fakeApp(async function* () {
+      yield { type: 'text', text: 'continued' };
+      yield finish();
+    });
+    c = new SessionController(f.app);
+    c.autoTurn('Subagent report: all done.');
+    await until(() => kinds(c).includes('turn-finish'));
+    await waitIdle(c);
+    const events = c.events().events.map((e) => e.event);
+    // user 버블 없음 — 자동 턴은 info 한 줄로만 흔적을 남긴다
+    expect(events[0]).toEqual({ kind: 'info', text: '⟳ subagent finished — the agent continues automatically' });
+    expect(events.map((e) => e.kind)).toEqual(['info', 'text', 'turn-finish']);
+    expect(f.turns).toEqual(['Subagent report: all done.']);
+  });
+
+  it('autoTurn is ignored while busy — the app wakes it again when the turn ends', async () => {
+    let c!: SessionController;
+    const f = fakeApp(async function* (signal) {
+      await abortable(signal);
+      yield finish({ finishReason: 'interrupted', discarded: true });
+    });
+    c = new SessionController(f.app);
+    c.send('long running');
+    await until(() => c.state().busy !== undefined);
+    c.autoTurn('a report arrived');
+    expect(f.turns).toEqual(['long running']); // 두 번째 턴이 시작되지 않는다
+    c.interrupt();
+    await waitIdle(c);
+    // interrupt로 답변 없이 취소되면 log은 discard 하나로 정리된다 — 자동 프롬프트는
+    // 사용자 메시지가 아니라 남길 것도 없다
+    expect(kinds(c)).toEqual(['discard']);
+  });
 });
 
 describe('remote server', () => {

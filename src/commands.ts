@@ -1,4 +1,4 @@
-import { readdir, readFile, rm } from 'node:fs/promises';
+import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { App, AgentsMode } from './app.js';
@@ -205,39 +205,161 @@ function mcpLines(app: App, status: Array<{ name: string; ok: boolean; error?: s
 export const BUILTIN_COMMANDS: SlashCommand[] = [
   {
     name: 'serve',
-    description: 'start `tessera-code serve` in the background and show the pairing QR for the tessera.20120816.xyz remote menu (no sign-in needed; pairings persist across restarts)',
+    description: 'start `tessera-code serve` in the background under OS process supervision (launchd/systemd; survives crashes and reboots) and show the pairing QR for the tessera.20120816.xyz remote menu (no sign-in needed; pairings persist across restarts)',
     async run(app) {
       const { qrFor, serveRunning, spawnDetachedServe } = await import('./remote/spawnServe.js');
       const { remoteSettings, saveRelay } = await import('./remote/daemon.js');
       let port: number;
+      let hasRelay: boolean;
       try {
-        port = (await remoteSettings(app.ctx.cwd)).port;
+        const settings = await remoteSettings(app.ctx.cwd);
+        port = settings.port;
+        hasRelay = Boolean(settings.relay);
       } catch (e) {
         return { output: `✗ ${(e as Error).message}` };
       }
-      if (await serveRunning(port)) {
-        // 재실행 = 기존 serve 폐기 + 새 QR(요구사항: 매번 새 페어링)
-        const { stopServe } = await import('./remote/spawnServe.js');
-        await stopServe(port);
-        if (await serveRunning(port)) {
-          return { output: '✗ Could not stop the serve already running on 127.0.0.1:' + port + ' — close that terminal (or press q there) and run /serve again.' };
-        }
-      }
       try {
-        const settings = await remoteSettings(app.ctx.cwd);
-        let args = ['serve']; // 페어링은 디스크 키로 유지 — 재실행 후에도 앱이 그대로 이어붙는다(Pi remote 방식)
         let note = '';
-        if (!settings.relay) {
+        if (!hasRelay) {
           // 계정/등록 없이 기본 relay로 바로 페어링(E2E라 relay는 평문을 볼 수 없다).
-          const { DEFAULT_RELAY, saveRelay } = await import('./remote/daemon.js');
+          const { DEFAULT_RELAY } = await import('./remote/daemon.js');
           await saveRelay(DEFAULT_RELAY);
           note = `\nUsing the built-in relay ${DEFAULT_RELAY.url}.`;
         }
-        const { pid, url } = await spawnDetachedServe({ args });
-        return { output: `serve started in the background (pid ${pid}), keeps running after this UI closes.${note}\nPair this computer from tessera.20120816.xyz 원격 메뉴 (one device, valid 10 minutes):\n${url}\n${await qrFor(url)}` };
+        const sup = await import('./remote/supervise.js');
+        const mode = await sup.supervised();
+        const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+        // 감시된 serve 기동 후 공통 뒤처리: 포트 대기 → stderr 로그에서 이번 기동의 페어링 URL 폴링(각 ~15초).
+        const waitSupervisedUrl = async (log: string, fromSize: number): Promise<string | undefined> => {
+          let up = false;
+          for (let i = 0; i < 30 && !up; i++) {
+            await sleep(500);
+            up = await serveRunning(port);
+          }
+          if (!up) return undefined;
+          // local URL이 먼저 찍히고 relay URL이 뒤따를 수 있어, local만 보여도 잠깐 더 본다(spawnServe의 settle과 같음).
+          let urls: { relay?: string; local?: string } = {};
+          let localSeen = -1;
+          for (let i = 0; i < 30; i++) {
+            await sleep(500);
+            urls = sup.pairingUrlsFromLog(await sup.freshLogTail(log, fromSize));
+            if (urls.relay) break;
+            if (urls.local && localSeen < 0) localSeen = i;
+            if (urls.local && i - localSeen >= 2) break;
+          }
+          return urls.relay ?? urls.local;
+        };
+
+        // 이미 감시 중(launchd/systemd): stop+spawn은 KeepAlive/Restart가 되살려 EADDRINUSE를 내므로
+        // 감시자에게 재시작을 시키고 새 QR은 로그에서 읽는다 (hardening 문서 항목 6).
+        if (mode === 'launchd' || mode === 'systemd') {
+          const log = sup.logFile();
+          const before = (await stat(log).catch(() => null))?.size ?? 0;
+          await sup.restartSupervised();
+          const url = await waitSupervisedUrl(log, before);
+          if (!url) {
+            return { output: `✗ serve was restarted under ${mode} supervision, but no pairing URL appeared for 127.0.0.1:${port} within 30 s — check ${log}.` };
+          }
+          return { output: `serve restarted under ${mode} supervision — it now survives crashes and reboots.${note}\nPair this computer from tessera.20120816.xyz 원격 메뉴 (one device, valid 10 minutes):\n${url}\n${await qrFor(url)}` };
+        }
+
+        // 미감시(Windows 포함): 먼저 수동 serve가 살아 있으면 내린다 — 재실행 = 기존 serve 폐기 + 새 QR(요구사항: 매번 새 페어링).
+        // (launchd/systemd는 위에서 early-return, 여기 mode는 false | 'windows-manual')
+        let installed = false;
+        let supNote = '';
+        if (await serveRunning(port)) {
+          const { stopServe } = await import('./remote/spawnServe.js');
+          await stopServe(port);
+          if (await serveRunning(port)) {
+            return { output: '✗ Could not stop the serve already running on 127.0.0.1:' + port + ' — close that terminal (or press q there) and run /serve again.' };
+          }
+        }
+        if (mode === false) {
+          // 감시 설치 시도(설치 시 서비스가 바로 기동된다). 실패하면 기존 detached spawn으로 폴백.
+          try {
+            await sup.installSupervision(app.ctx.cwd);
+            installed = true;
+            supNote = `\nsupervision installed (${process.platform === 'darwin' ? 'launchd' : 'systemd'}): the serve now survives crashes and reboots.`;
+          } catch (e) {
+            supNote = `\n⚠ process supervision was not installed: ${(e as Error).message}`;
+          }
+        }
+
+        if (installed) {
+          const log = sup.logFile();
+          // 설치 직후 기준 크기부터 읽는다: launchd/systemd는 append라 옛날 내용이 파일에 남는다.
+          const before = (await stat(log).catch(() => null))?.size ?? 0;
+          const url = await waitSupervisedUrl(log, before);
+          if (!url) {
+            return { output: `✗ serve was started under supervision, but no pairing URL appeared for 127.0.0.1:${port} within 30 s — check ${log}.` };
+          }
+          return { output: `serve started in the background, keeps running after this UI closes and survives crashes and reboots.${note}${supNote}\nPair this computer from tessera.20120816.xyz 원격 메뉴 (one device, valid 10 minutes):\n${url}\n${await qrFor(url)}` };
+        }
+
+        // 폴백: 감시 없이 기존 방식(detached spawn). Windows 또는 설치 실패(권한 등)일 때.
+        const { pid, url } = await spawnDetachedServe({ args: ['serve'] }); // 페어링은 디스크 키로 유지 — 재실행 후에도 앱이 그대로 이어붙는다(Pi remote 방식)
+        return { output: `serve started in the background (pid ${pid}), keeps running after this UI closes.${note}${supNote}\nPair this computer from tessera.20120816.xyz 원격 메뉴 (one device, valid 10 minutes):\n${url}\n${await qrFor(url)}` };
       } catch (e) {
         return { output: `✗ ${(e as Error).message}` };
       }
+    },
+  },
+  {
+    name: 'serve-status',
+    description: 'remote (serve/relay) status — running, supervision, relay link, recent account refusals (원격 진단)',
+    async run(app) {
+      const { serveRunning } = await import('./remote/spawnServe.js');
+      const sup = await import('./remote/supervise.js');
+      const { remoteSettings, DEVICES_FILE } = await import('./remote/daemon.js');
+      let port = 8723;
+      let relayUrl: string | undefined;
+      try {
+        const s = await remoteSettings(app.ctx.cwd);
+        port = s.port;
+        relayUrl = s.relay?.url;
+      } catch (e) {
+        return { output: `✗ ${(e as Error).message}` };
+      }
+      const serving = await serveRunning(port).catch(() => false);
+      const supervision = await sup.supervised().catch(() => false as const);
+      const lines: string[] = [];
+      lines.push(`serve: ${serving ? `running on 127.0.0.1:${port}` : `not running on 127.0.0.1:${port} — /serve로 시작하세요`}`);
+      lines.push(`supervision: ${supervision ? `${supervision} — 크래시·외부 종료 시 자동 재시작` : 'not installed — /serve를 다시 실행하면 설치된다'}`);
+      lines.push(`relay: ${relayUrl ?? 'not configured'}`);
+      try {
+        const st = JSON.parse(await readFile(join(HOME_DIR, 'remote-status.json'), 'utf8')) as {
+          connected?: boolean; lastRecvAt?: number; reconnects?: number; updatedAt?: number;
+          refusals?: Array<{ reason?: string; status?: number; at: number }>;
+        };
+        const age = st.updatedAt ? Math.round((Date.now() - st.updatedAt) / 1000) : undefined;
+        if (age !== undefined && age > 15) lines.push(`relay link: 상태 파일이 ${age}초 전에 멈췄다 — serve가 비정상 종료했을 수 있다`);
+        else if (st.connected !== undefined)
+          lines.push(`relay link: ${st.connected ? 'connected' : 'disconnected (재연결 시도 중)'} · 마지막 수신 ${st.lastRecvAt ? `${Math.round((Date.now() - st.lastRecvAt) / 1000)}s 전` : 'unknown'} · 재연결 ${st.reconnects ?? 0}회`);
+        if (st.refusals?.length) {
+          const r = st.refusals[0]!;
+          lines.push(`account refusals: 최근 ${r.reason ?? 'unknown'}${r.status ? ` (HTTP ${r.status})` : ''} — /sync login이 필요할 수 있다`);
+        }
+      } catch {
+        lines.push('relay link: 상태 파일 없음 — 구버전 serve거나 serve가 감시 기록을 남긴 적 없다 (tessera update)');
+      }
+      try {
+        const devices = JSON.parse(await readFile(DEVICES_FILE, 'utf8')) as { devices?: unknown[] };
+        if (Array.isArray(devices.devices)) lines.push(`paired devices: ${devices.devices.length}`);
+      } catch {
+        /* remote.json 없음 — 생략 */
+      }
+      // 감시 로그에 찍힌 최신 페어링 URL (있으면) — 새 기기 페어링을 즉시 할 수 있게
+      try {
+        const log = sup.logFile();
+        const tail = await sup.freshLogTail(log, 0);
+        const urls = sup.pairingUrlsFromLog(tail);
+        if (urls.relay || urls.local) lines.push(`pairing URL: ${urls.relay ?? urls.local} (10분 유효)`);
+        else lines.push(`log: ${log} — 페어링 URL이 필요하면 /serve를 다시 실행`);
+      } catch {
+        /* 로그 없음 — 생략 */
+      }
+      return { output: lines.join('\n') };
     },
   },
   {
@@ -253,7 +375,7 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
         ['Skills & MCP', ['skills', 'mcp']],
         ['Account sync', ['sync']],
         ['History & output', ['undo', 'rewind', 'diff', 'copy']],
-        ['Maintenance', ['update', 'doctor', 'changelog', 'stats', 'cost', 'serve', 'init', 'keys', 'help']],
+        ['Maintenance', ['update', 'doctor', 'changelog', 'stats', 'cost', 'serve', 'serve-status', 'init', 'keys', 'help']],
       ];
       const line = (c: SlashCommand) => `  ${(c.name + (c.argHint ? ` ${c.argHint}` : '')).padEnd(24)} ${c.description}`;
       const seen = new Set<string>();

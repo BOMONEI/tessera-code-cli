@@ -171,11 +171,11 @@ describe('registerServeRelay', () => {
 describe('authorizeAccountConnection (online account check on every connection)', () => {
   const req = { acct: 'u'.repeat(86), devicePub: 'p'.repeat(86), proof: 'pr'.repeat(20), name: 'browser' };
 
-  it('POSTs the hello claims + daemon id to /api/agents/authorize and returns true only on 200', async () => {
+  it('POSTs the hello claims + daemon id to /api/agents/authorize and approves only on 200', async () => {
     const backend = await fakeBackend(() => ({ status: 200, json: { ok: true } }));
     try {
       const ok = await authorizeAccountConnection({ server: backend.url, accessToken: 'at-1' } as never, 'd'.repeat(22), req, fetch);
-      expect(ok).toBe(true);
+      expect(ok).toEqual({ ok: true });
       const r = backend.seen[0]!;
       expect(r.url).toBe('/api/agents/authorize');
       expect(r.method).toBe('POST');
@@ -186,24 +186,45 @@ describe('authorizeAccountConnection (online account check on every connection)'
     }
   });
 
-  it('denies on non-200 answers (revoked key, unknown daemon, dead token)', async () => {
-    for (const status of [401, 403, 404, 500]) {
-      const backend = await fakeBackend(() => ({ status, json: {} }));
+  it('maps every refusal to a structured reason: 401 → token-expired (or token-revoked when the body says so), 403 → not-registered', async () => {
+    const cases: Array<{ status: number; json?: unknown; verdict: unknown }> = [
+      { status: 401, verdict: { ok: false, reason: 'token-expired', status: 401 } },
+      { status: 401, json: { detail: 'your token has been revoked' }, verdict: { ok: false, reason: 'token-revoked', status: 401 } },
+      { status: 403, verdict: { ok: false, reason: 'not-registered', status: 403 } },
+    ];
+    for (const c of cases) {
+      const backend = await fakeBackend(() => ({ status: c.status, json: c.json ?? {} }));
       try {
-        expect(await authorizeAccountConnection({ server: backend.url, accessToken: 'at-1' } as never, 'd'.repeat(22), req, fetch)).toBe(false);
+        expect(await authorizeAccountConnection({ server: backend.url, accessToken: 'at-1' } as never, 'd'.repeat(22), req, fetch)).toEqual(c.verdict);
       } finally {
         await close(backend.server);
       }
     }
   });
 
-  it('denies when the account server is unreachable or answers non-200', async () => {
+  it('maps 5xx and other unexpected answers to a temporary server-error with the status attached', async () => {
+    for (const status of [500, 504, 429]) {
+      const backend = await fakeBackend(() => ({ status, json: {} }));
+      try {
+        expect(await authorizeAccountConnection({ server: backend.url, accessToken: 'at-1' } as never, 'd'.repeat(22), req, fetch)).toEqual({
+          ok: false,
+          reason: 'server-error',
+          status,
+        });
+      } finally {
+        await close(backend.server);
+      }
+    }
+  });
+
+  it('maps a network failure (unreachable or timeout) to the temporary offline reason', async () => {
     const broken = (async () => {
       throw new Error('ECONNREFUSED');
     }) as typeof fetch;
-    expect(await authorizeAccountConnection({ server: 'https://acc.example.com', accessToken: 'at-1' } as never, 'd', req, broken)).toBe(false);
-    const gateway = (async () => new Response(null, { status: 504 })) as typeof fetch;
-    expect(await authorizeAccountConnection({ server: 'https://acc.example.com', accessToken: 'at-1' } as never, 'd', req, gateway)).toBe(false); // 504 ≠ 200 → deny
+    expect(await authorizeAccountConnection({ server: 'https://acc.example.com', accessToken: 'at-1' } as never, 'd', req, broken)).toEqual({
+      ok: false,
+      reason: 'offline',
+    });
   });
 });
 

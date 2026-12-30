@@ -110,7 +110,117 @@ export async function runDoctor(app: App): Promise<Check[]> {
 
   const editor = process.env.VISUAL ?? process.env.EDITOR;
   checks.push({ ok: editor ? true : 'warn', name: 'Editor (ctrl+g)', detail: editor ?? '$EDITOR not set; using vi' });
+  checks.push(...(await remoteChecks(app.ctx.cwd)));
   return checks;
+}
+
+/**
+ * 원격 제어(serve/relay) 진단 — P1-8. serve는 별도 프로세스라 doctor가 메모리를 볼 수 없다:
+ * 데몬이 주기적으로 쓰는 상태 파일(~/.tessera-code/remote-status.json)을 읽고, 나머지는
+ * 포트 프로브·감시 여부·설정으로 판정한다. 테스트를 위해 판정 입력을 주입할 수 있게 분리했다.
+ */
+export interface RemoteDiagnostics {
+  port: number;
+  /** 127.0.0.1:port에 serve가 응답하는가 (HTTP 프루브 — 401이어도 "실행 중"이다) */
+  serving: boolean;
+  /** 프로세스 감시 방식 — 미설치면 false */
+  supervision: 'launchd' | 'systemd' | 'windows-manual' | false;
+  /** 데몬이 기록한 relay 링크 상태 (상태 파일이 없으면 undefined) */
+  link?: { connected?: boolean; lastRecvAt?: number; reconnects?: number; refusals?: Array<{ reason?: string; status?: number; at: number }> };
+  /** 상태 파일의 기록 시각 — 멈춰 있으면 serve가 죽은 것이다 */
+  statusUpdatedAt?: number;
+  relayUrl?: string;
+  /** remote.json에 남은 페어링 기기 수 */
+  pairedDevices?: number;
+}
+
+export async function gatherRemoteDiagnostics(cwd: string): Promise<RemoteDiagnostics> {
+  const { remoteSettings, DEVICES_FILE } = await import('./remote/daemon.js');
+  const { serveRunning } = await import('./remote/spawnServe.js');
+  const { supervised } = await import('./remote/supervise.js');
+  const out: RemoteDiagnostics = { port: 8723, serving: false, supervision: false };
+  try {
+    const s = await remoteSettings(cwd);
+    out.port = s.port;
+    out.relayUrl = s.relay?.url;
+  } catch {
+    /* 설정 오류 — 아래 체크가 기본값으로 안내한다 */
+  }
+  out.serving = await serveRunning(out.port).catch(() => false);
+  out.supervision = await supervised().catch(() => false);
+  try {
+    out.link = JSON.parse(await readFile(join(HOME_DIR, 'remote-status.json'), 'utf8')) as RemoteDiagnostics['link'];
+    out.statusUpdatedAt = (out.link as { updatedAt?: number } | undefined)?.updatedAt;
+  } catch {
+    /* 상태 파일 없음 — serve가 아직 감시 기록을 남긴 적 없음 */
+  }
+  try {
+    const devices = JSON.parse(await readFile(DEVICES_FILE, 'utf8')) as { devices?: unknown[] };
+    out.pairedDevices = Array.isArray(devices.devices) ? devices.devices.length : undefined;
+  } catch {
+    /* remote.json 없음 */
+  }
+  return out;
+}
+
+/** 진단 결과 → doctor 체크 행. 입력은 gatherRemoteDiagnostics가 모은다(테스트에서 직접 주입 가능). */
+export function remoteCheckRows(d: RemoteDiagnostics, now = Date.now()): Check[] {
+  const checks: Check[] = [];
+  const sup = d.supervision;
+  checks.push({
+    ok: d.serving,
+    name: 'Remote serve',
+    detail: d.serving
+      ? `listening on 127.0.0.1:${d.port}${sup ? `, supervised (${sup})` : ''}`
+      : `not running on 127.0.0.1:${d.port} — run /serve (감시 설치 포함)`,
+  });
+  checks.push({
+    ok: d.serving && sup ? true : sup ? 'warn' : d.serving ? 'warn' : 'warn',
+    name: 'Remote supervision',
+    detail: sup
+      ? `${sup} — 크래시·외부 종료 시 자동 재시작`
+      : d.serving
+        ? 'not installed — /serve를 다시 실행하면 설치된다'
+        : 'n/a — serve가 실행 중이 아니다',
+  });
+  checks.push({
+    ok: d.relayUrl ? true : 'warn',
+    name: 'Remote relay',
+    detail: d.relayUrl ?? 'relay not configured — /serve가 기본 relay를 설정한다',
+  });
+  const stale = d.statusUpdatedAt !== undefined && now - d.statusUpdatedAt > 15_000;
+  if (d.link && !stale) {
+    const ago = d.link.lastRecvAt ? `${Math.round((now - d.link.lastRecvAt) / 1000)}s` : 'unknown';
+    checks.push({
+      ok: d.link.connected ? true : 'warn',
+      name: 'Remote relay link',
+      detail: d.link.connected
+        ? `connected · last relay data ${ago} ago · ${d.link.reconnects ?? 0} reconnects`
+        : 'disconnected — 데몬이 재연결을 시도 중이다',
+    });
+    const refusal = d.link.refusals?.[0];
+    if (refusal) {
+      checks.push({
+        ok: 'warn',
+        name: 'Account refusals',
+        detail: `최근 거부: ${refusal.reason ?? 'unknown'}${refusal.status ? ` (HTTP ${refusal.status})` : ''} — 재로그인이 필요할 수 있다 (/sync login)`,
+      });
+    }
+  } else if (d.statusUpdatedAt !== undefined && stale) {
+    checks.push({
+      ok: 'warn',
+      name: 'Remote relay link',
+      detail: `상태 파일이 멈췄다 (${Math.round((now - d.statusUpdatedAt) / 1000)}s 전 마지막 기록) — serve가 비정상 종료했을 수 있다`,
+    });
+  } else if (d.serving) {
+    checks.push({ ok: 'warn', name: 'Remote relay link', detail: '상태 파일이 없다 — 구버전 serve다 (tessera update)' });
+  }
+  if (d.pairedDevices !== undefined) checks.push({ ok: true, name: 'Paired devices', detail: `${d.pairedDevices} device(s) in remote.json` });
+  return checks;
+}
+
+export async function remoteChecks(cwd: string): Promise<Check[]> {
+  return remoteCheckRows(await gatherRemoteDiagnostics(cwd));
 }
 
 /**

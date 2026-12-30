@@ -101,21 +101,31 @@ export async function refreshRegistration(account: AccountState, pairingCode: st
   return registerAgent(account, { daemon_id: daemonId, daemon_pub: daemonPub, name: printable(`${hostname()} · ${platform()}`), pairing_code: pairingCode }, opts.fetch);
 }
 
+/** Why the account server denied a connection: `offline`/`server-error` are temporary (retry), while
+ *  `token-expired`/`token-revoked`/`not-registered` are permanent (the user must sign in / register again). */
+export type AccountAuthReason = 'token-expired' | 'token-revoked' | 'not-registered' | 'server-error' | 'offline';
+
+/** The account server's verdict on a connection: approved, or denied with a structured reason (plus the HTTP
+ *  status when one was seen) so clients can retry temporary errors and stop on permanent ones. */
+export type AccountAuthorization = { ok: true } | { ok: false; reason: AccountAuthReason; status?: number };
+
 /**
  * Account login, online check: forwards a hello's `acct`/`acct_proof` (plus this daemon's id and the connecting
  * browser's public key) to the account server, which holds the account's user key and its secret. The server
  * answers 200 only when the proof verifies against the stored key *and* the daemon belongs to that account —
- * anything else (offline server, dead token, revoked key, unknown daemon) denies the connection.
+ * anything else (offline server, dead token, revoked key, unknown daemon) denies the connection, each with its
+ * own structured reason instead of a bare "refused".
  */
 export async function authorizeAccountConnection(
   account: AccountState,
   daemonId: string,
   req: { acct: string; devicePub: string; proof: string; name: string },
   fetchFn: typeof fetch = fetch,
-): Promise<boolean> {
+): Promise<AccountAuthorization> {
   const server = normalizeServer(account.server);
+  let r: Response;
   try {
-    const r = await fetchFn(`${server}/api/agents/authorize`, {
+    r = await fetchFn(`${server}/api/agents/authorize`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${account.accessToken}` },
       body: JSON.stringify({
@@ -127,10 +137,17 @@ export async function authorizeAccountConnection(
       }),
       signal: AbortSignal.timeout(15_000),
     });
-    return r.status === 200;
   } catch {
-    return false; // unreachable or timed out: deny rather than let an unverified connection through
+    return { ok: false, reason: 'offline' }; // unreachable or timed out: deny rather than let an unverified connection through
   }
+  if (r.status === 200) return { ok: true };
+  if (r.status === 401) {
+    // Both dead-token cases deny; the body (when the backend says so) tells a plain expiry from a revoked token.
+    const body = await r.text().catch(() => '');
+    return { ok: false, reason: /revo?ke/i.test(body) ? 'token-revoked' : 'token-expired', status: 401 };
+  }
+  if (r.status === 403) return { ok: false, reason: 'not-registered', status: 403 }; // user key / device unknown to the account
+  return { ok: false, reason: 'server-error', status: r.status }; // 5xx, 429, or any other refusal: temporary
 }
 
 /** Everything /serve needs when it has no relay: the account, this computer's daemon key, a one-time pairing code, and the backend's relay. */

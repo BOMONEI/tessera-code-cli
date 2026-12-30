@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.8.40 — 2026-12-31
+
+### Added
+- **`/serve` now installs process supervision.** On macOS the serve daemon is registered as a launchd agent
+  (KeepAlive + login autostart) and on Linux as a systemd user service (Restart=always) — a crashed, killed or
+  rebooted-away serve comes back by itself, and re-running `/serve` restarts the supervised service and reads the
+  fresh pairing URL from its log instead of fighting the supervisor. Windows still runs unattended (manual setup).
+- **`tessera doctor` and a new `/serve-status` show why remote control is not working.** The doctor gains a remote
+  section (serve running, supervision, relay config, relay-link health, recent account refusals) and the daemon
+  writes a periodic status snapshot to `~/.tessera-code/remote-status.json`, so a serve that died silently — the
+  cause of the "연결 안 됨" incidents — is visible from any terminal.
+- **The daemon tells the app its version.** The E2E welcome carries the CLI version; the app shows an update
+  banner when a connected PC runs an old tessera-code.
+
+### Changed
+- **Account connection refusals now say why.** The refusal frame carries a machine-readable reason and HTTP status
+  (`token-expired`/`token-revoked`/`not-registered` vs `offline`/`server-error`) beside the legacy message — the
+  app stops asking on permanent refusals and keeps retrying temporary ones.
+- **The relay pings every 10s (was 25s)** so brief Cloudflare jitter no longer trips the daemon's 60s idle
+  watchdog or the app's 75s read idle.
+
+### Fixed
+- **A vanished browser can no longer wedge reconnects.** Both the relay and the daemon reap answered-but-idle
+  connections after 90s and reclaim the oldest idle slot at the connection cap, instead of letting half-open
+  browsers pile up until reconnects failed with 429.
+- **Concurrent token refreshes no longer race.** The daemon's account refresh is single-flight — a rotated refresh
+  token is consumed exactly once at the expiry moment, and a failed config save is logged with a re-login hint
+  instead of being swallowed.
+
 ## 0.8.39 — 2026-12-30
 
 ### Fixed

@@ -10,6 +10,8 @@ import { accountProof, daemonWelcome, deviceHello, exportPublic, generateKeyPair
 import { startLink } from '../src/remote/link.js';
 import type { RemoteEvent } from '../src/remote/protocol.js';
 import { startRelay } from '../src/remote/relay.js';
+import { VERSION } from '../src/version.js';
+import type { AccountAuthorization } from '../src/remote/register.js';
 import type { Hub } from '../src/remote/server.js';
 
 describe('end-to-end encryption', () => {
@@ -122,10 +124,11 @@ async function connectDevice(base: string, daemonId: string, daemonPub: string, 
   };
   const { hello, finish } = await deviceHello(device, daemonPub, secret ? { pairingSecret: secret, name: 'test phone' } : account ? { account, name: 'test browser' } : {});
   await send(JSON.stringify(hello));
-  const reply = JSON.parse(await next()) as Welcome | { type: 'error'; error: string };
+  const reply = JSON.parse(await next()) as Welcome | { type: 'error'; error: string; reason?: string; status?: number };
   if (reply.type === 'error') {
     ac.abort();
-    return { error: reply.error };
+    // reason/status travel only on structured account refusals; undefined keys are invisible to toEqual.
+    return { error: reply.error, reason: reply.reason, status: reply.status };
   }
   const channel: Channel = await finish(reply);
   let sends = Promise.resolve();
@@ -156,51 +159,57 @@ async function until(cond: () => boolean, ms = 3000): Promise<void> {
   }
 }
 
-describe('relay and link', () => {
-  async function setup(accountAuth?: (req: { acct: string; devicePub: string; proof: string; name: string }) => Promise<boolean>) {
-    const relay = await startRelay({ port: 0, token: TOKEN });
-    const base = `http://127.0.0.1:${relay.port}`;
-    const app = {
-      agent: { sessionId: 's1', model: { id: 'mock', reasoning: false }, thinking: false, messages: [], interject() {}, takeInterjections: () => [] },
-      ctx: { cwd: '/work' },
-      permissions: { mode: 'default' },
-      run: async function* (): AsyncGenerator<AgentEvent> {
-        yield { type: 'text', text: 'secret answer text' };
-        yield { type: 'turn-finish', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cost: 0 }, finishReason: 'stop', elapsedMs: 1 };
-      },
-      close: async () => {},
-      summaries: () => [],
-      diffs: () => [],
-    } as unknown as App;
-    const session = new SessionController(app);
-    const hub: Hub = {
-      list: () => ({ open: [session.state()], roots: ['/work'] }),
-      get: (id) => (id === session.id ? session : undefined),
-      open: async () => session.state(),
-      close: async () => {},
-      stored: async () => [],
-    };
-    const devices = await Devices.load(join(mkdtempSync(join(tmpdir(), 'tessera-relay-')), 'remote.json'));
-    const daemonKey = await devices.daemonKey();
-    const daemonPub = await exportPublic(daemonKey.publicKey);
-    const daemonId = await keyId(daemonPub);
-    const logs: string[] = [];
-    const link = startLink({ relay: base, token: TOKEN, daemonKey, daemonPub, daemonId, hub, devices, log: (l) => logs.push(l), ...(accountAuth ? { accountAuth } : {}) });
-    await until(() => logs.some((l) => l.startsWith('Connected')));
-    return {
-      base,
-      daemonId,
-      daemonPub,
-      devices,
-      session,
-      logs,
-      done: async () => {
-        link.close();
-        await relay.close();
-      },
-    };
-  }
+async function setup(
+  accountAuth?: (req: { acct: string; devicePub: string; proof: string; name: string }) => Promise<boolean | AccountAuthorization>,
+  opts?: {
+    relay?: { connectionTtlMs?: number; reapIntervalMs?: number };
+    link?: { connectionTtlMs?: number; reapIntervalMs?: number };
+  },
+) {
+  const relay = await startRelay({ port: 0, token: TOKEN, ...opts?.relay });
+  const base = `http://127.0.0.1:${relay.port}`;
+  const app = {
+    agent: { sessionId: 's1', model: { id: 'mock', reasoning: false }, thinking: false, messages: [], interject() {}, takeInterjections: () => [] },
+    ctx: { cwd: '/work' },
+    permissions: { mode: 'default' },
+    run: async function* (): AsyncGenerator<AgentEvent> {
+      yield { type: 'text', text: 'secret answer text' };
+      yield { type: 'turn-finish', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cost: 0 }, finishReason: 'stop', elapsedMs: 1 };
+    },
+    close: async () => {},
+    summaries: () => [],
+    diffs: () => [],
+  } as unknown as App;
+  const session = new SessionController(app);
+  const hub: Hub = {
+    list: () => ({ open: [session.state()], roots: ['/work'] }),
+    get: (id) => (id === session.id ? session : undefined),
+    open: async () => session.state(),
+    close: async () => {},
+    stored: async () => [],
+  };
+  const devices = await Devices.load(join(mkdtempSync(join(tmpdir(), 'tessera-relay-')), 'remote.json'));
+  const daemonKey = await devices.daemonKey();
+  const daemonPub = await exportPublic(daemonKey.publicKey);
+  const daemonId = await keyId(daemonPub);
+  const logs: string[] = [];
+  const link = startLink({ relay: base, token: TOKEN, daemonKey, daemonPub, daemonId, hub, devices, log: (l) => logs.push(l), ...(accountAuth ? { accountAuth } : {}), ...opts?.link });
+  await until(() => logs.some((l) => l.startsWith('Connected')));
+  return {
+    base,
+    daemonId,
+    daemonPub,
+    devices,
+    session,
+    logs,
+    done: async () => {
+      link.close();
+      await relay.close();
+    },
+  };
+}
 
+describe('relay and link', () => {
   it('pairs a phone with the QR secret, then serves the API end-to-end encrypted', async () => {
     const t = await setup();
     try {
@@ -233,6 +242,21 @@ describe('relay and link', () => {
       await again.request({ id: 'x', method: 'POST', path: '/api/sessions/nope/send', body: { text: 'x' } });
       expect(await again.receive()).toMatchObject({ id: 'x', status: 404 });
       again.close();
+    } finally {
+      await t.done();
+    }
+  });
+
+  it('sends the daemon version in the welcome so the app can warn about version skew', async () => {
+    const t = await setup();
+    try {
+      const phone = await generateKeyPair(false);
+      const d = await connectDevice(t.base, t.daemonId, t.daemonPub, phone, t.devices.newPairingCode());
+      if ('error' in d) throw new Error(d.error);
+      // welcome은 평문으로 온다(첫 메시지) — 앱이 구버전 데몬 경고를 위해 이 필드를 읽는다.
+      const welcome = JSON.parse(d.raw[0]!) as Welcome;
+      expect(welcome.daemonVersion).toBe(VERSION);
+      d.close();
     } finally {
       await t.done();
     }
@@ -359,6 +383,31 @@ describe('relay and link', () => {
     }
   });
 
+  it('sends the structured reason and status with an account refusal (new clients retry temporary, stop permanent), keeping the message for legacy ones', async () => {
+    const user = await generateKeyPair(false);
+    const userPub = await exportPublic(user.publicKey);
+    const connect = async (t: Awaited<ReturnType<typeof setup>>) =>
+      connectDevice(t.base, t.daemonId, t.daemonPub, await generateKeyPair(false), undefined, { publicKey: userPub, secret: 'user-secret' });
+    // Permanent: a dead token — the machine-readable reason says "re-login", the message stays readable.
+    const dead = await setup(async () => ({ ok: false, reason: 'token-expired', status: 401 }));
+    try {
+      const d = await connect(dead);
+      expect(d).toMatchObject({ error: expect.stringMatching(/sign-in has expired/), reason: 'token-expired', status: 401 });
+      expect(dead.logs.some((l) => l.includes('Refused an account connection') && l.includes('token-expired') && l.includes('HTTP 401'))).toBe(true);
+    } finally {
+      await dead.done();
+    }
+    // Temporary: the account server was unreachable — a retrying client may try again, a legacy one still sees text.
+    const offline = await setup(async () => ({ ok: false, reason: 'offline' }));
+    try {
+      const d = await connect(offline);
+      expect(d).toMatchObject({ error: expect.stringMatching(/unreachable/), reason: 'offline' });
+      expect(d.status).toBeUndefined(); // no HTTP status was seen; the key is simply absent on the wire
+    } finally {
+      await offline.done();
+    }
+  });
+
   it('re-checks the account on every connection: revoking (accountAuth → false) cuts the next one off', async () => {
     const user = await generateKeyPair(false);
     const userPub = await exportPublic(user.publicKey);
@@ -379,4 +428,141 @@ describe('relay and link', () => {
       await t.done();
     }
   });
+});
+
+describe('idle connection reaping', () => {
+  /** 링크 없이 relay를 직접 보는 가짜 데몬: SSE 스트림을 열고 이벤트를 수집하며, answered로 만들 때 쓴다. */
+  async function fakeDaemon(base: string, daemonId: string) {
+    const ac = new AbortController();
+    const res = await fetch(`${base}/relay/d/${daemonId}/stream`, { headers: { authorization: `Bearer ${TOKEN}` }, signal: ac.signal });
+    expect(res.status).toBe(200);
+    const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '';
+    const events: Array<{ conn: string; type: string }> = [];
+    const next = async (): Promise<{ conn: string; type: string } | undefined> => {
+      for (;;) {
+        const i = buf.indexOf('\n\n');
+        if (i >= 0) {
+          const data = /^data: (.*)$/m.exec(buf.slice(0, i))?.[1];
+          buf = buf.slice(i + 2);
+          if (data !== undefined) return JSON.parse(data) as { conn: string; type: string };
+          continue;
+        }
+        const { value, done } = await reader.read();
+        if (done) return undefined;
+        buf += value;
+      }
+    };
+    // 스트림이 닫히면 그대로 끝난다: 테스트 종료 뒤의 read 실패가 여기서 조용히 삼켜진다.
+    const drain: Promise<void> = (async () => {
+      for (;;) {
+        const e = await next();
+        if (!e) return;
+        events.push(e);
+      }
+    })().catch(() => {});
+    const answer = async (conn: string) => {
+      const r = await fetch(`${base}/relay/d/${daemonId}/send`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ conn, data: 'welcome' }) });
+      expect(r.status).toBe(200);
+    };
+    return { ac, events, drain, answer };
+  }
+
+  /** answered 연결로 32개 슬롯을 전부 채운다. */
+  async function fillSlots(base: string, daemonId: string, answer: (conn: string) => Promise<void>) {
+    const conns: Array<{ id: string; ac: AbortController }> = [];
+    for (let i = 0; i < 32; i++) {
+      const id = `idle-conn-${String(i).padStart(4, '0')}-xxxx`;
+      const ac = new AbortController();
+      const res = await fetch(`${base}/relay/c/${daemonId}/stream?conn=${id}`, { signal: ac.signal });
+      expect(res.status).toBe(200);
+      await answer(id);
+      conns.push({ id, ac });
+    }
+    return conns;
+  }
+
+  const abortAll = (conns: Array<{ ac: AbortController }>, ...extra: Array<AbortController | undefined>) => {
+    for (const c of conns) c.ac.abort();
+    for (const ac of extra) ac?.abort();
+  };
+
+  it('reaps an answered connection gone idle after the TTL, freeing a slot so a new connection succeeds', async () => {
+    const relay = await startRelay({ port: 0, token: TOKEN, connectionTtlMs: 400, reapIntervalMs: 100 });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const daemonId = 'test-daemon-idle-reaping';
+    const d = await fakeDaemon(base, daemonId);
+    const conns = await fillSlots(base, daemonId, d.answer);
+    try {
+      // TTL(400ms)이 지나면 유휴 answered 연결이 회수된다: 데몬에 close가 통지되고,
+      // 슬롯이 비어 새 연결이 429 대신 받아들여진다.
+      await until(() => d.events.some((e) => e.type === 'close' && e.conn === conns[0]!.id));
+      const fresh = new AbortController();
+      expect((await fetch(`${base}/relay/c/${daemonId}/stream?conn=new-conn-xxxxxxxxxxxx`, { signal: fresh.signal })).status).toBe(200);
+      abortAll(conns, fresh);
+    } finally {
+      d.ac.abort();
+      await d.drain;
+      await relay.close();
+    }
+  }, 15_000);
+
+  it('at the connection cap, reclaims the oldest-idle answered slot to admit a new connection', async () => {
+    const relay = await startRelay({ port: 0, token: TOKEN }); // reaper가 끼어들지 않게 기본 TTL 사용
+    const base = `http://127.0.0.1:${relay.port}`;
+    const daemonId = 'test-daemon-cap-reclaim';
+    const d = await fakeDaemon(base, daemonId);
+    const conns = await fillSlots(base, daemonId, d.answer);
+    try {
+      // 가득 찬 상태에서 새 연결: 가장 오래된(첫 번째) answered 슬롯이 회수되고 새 연결은 받아들여진다.
+      const fresh = new AbortController();
+      expect((await fetch(`${base}/relay/c/${daemonId}/stream?conn=new-conn-xxxxxxxxxxxx`, { signal: fresh.signal })).status).toBe(200);
+      await until(() => d.events.some((e) => e.type === 'close' && e.conn === conns[0]!.id));
+      await until(() => d.events.some((e) => e.type === 'open' && e.conn === 'new-conn-xxxxxxxxxxxx'));
+      abortAll(conns, fresh);
+    } finally {
+      d.ac.abort();
+      await d.drain;
+      await relay.close();
+    }
+  }, 15_000);
+
+  it('an active connection is never reaped, even with a short TTL on both relay and link', async () => {
+    const t = await setup(undefined, {
+      relay: { connectionTtlMs: 500, reapIntervalMs: 100 },
+      link: { connectionTtlMs: 500, reapIntervalMs: 100 },
+    });
+    try {
+      const phone = await generateKeyPair(false);
+      const dev = await connectDevice(t.base, t.daemonId, t.daemonPub, phone, t.devices.newPairingCode());
+      if ('error' in dev) throw new Error(dev.error);
+      // TTL(500ms)보다 짧은 간격으로 계속 활동한다 — 회수됐다면 요청이 실패한다.
+      for (let i = 0; i < 8; i++) {
+        await dev.request({ id: `beat-${i}`, method: 'GET', path: '/api/sessions' });
+        expect(await dev.receive()).toMatchObject({ id: `beat-${i}`, status: 200 });
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await dev.request({ id: 'final', method: 'GET', path: '/api/sessions' });
+      expect(await dev.receive()).toMatchObject({ id: 'final', status: 200 });
+      dev.close();
+    } finally {
+      await t.done();
+    }
+  }, 15_000);
+
+  it('the link reaps its own idle answered connection: the browser stream is ended', async () => {
+    // relay 쪽 TTL은 기본(90s)이므로, 이 시간 안에 스트림이 끝긴다면 link의 reaper가 한 일이다.
+    const t = await setup(undefined, { link: { connectionTtlMs: 400, reapIntervalMs: 100 } });
+    try {
+      const phone = await generateKeyPair(false);
+      const dev = await connectDevice(t.base, t.daemonId, t.daemonPub, phone, t.devices.newPairingCode());
+      if ('error' in dev) throw new Error(dev.error);
+      await dev.request({ id: 'a', method: 'GET', path: '/api/sessions' });
+      expect(await dev.receive()).toMatchObject({ id: 'a', status: 200 });
+      // 무활동 → link의 reaper가 close(드롭 + relay에 close 통지) → 브라우저 SSE가 끝긴다.
+      await expect(dev.receive()).rejects.toThrow(/closed/);
+    } finally {
+      await t.done();
+    }
+  }, 15_000);
 });

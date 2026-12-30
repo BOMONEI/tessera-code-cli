@@ -190,6 +190,8 @@ export interface Welcome {
   nonce: string;
   /** "ready", sealed: proves the daemon derived the same keys (and holds its static key). */
   ready: string;
+  /** 데몬의 tessera-code 버전 — 앱이 구버전 PC에 업데이트를 권할 때 쓴다(안 싣는 데몬은 구버전 취급). */
+  daemonVersion?: string;
 }
 
 /** Device side: starts a connection. Call `finish` with the daemon's welcome to get the channel. */
