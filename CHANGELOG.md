@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.39 — 2026-12-30
+
+### Fixed
+- **A reconnecting browser is no longer cut off mid-handshake.** The daemon's handshake window rose from 10s to
+  45s and the relay's unanswered-connection limit from 15s to 50s, so an account reconnect that needs an online
+  approval round trip (token refresh ≤15s + authorize ≤15s) completes instead of being closed. The daemon's lazy
+  token refresh is capped at 15s so both requests fit the handshake budget.
+- **The daemon's relay stream now detects a silent stall and reopens it.** `tessera-code serve` aborts and
+  reconnects its outbound relay stream after 60s without data — the relay pings every 25s — instead of waiting
+  forever on a half-open connection after sleep or a network switch.
+
 ## 0.8.38 — 2026-12-28
 
 ### Changed

@@ -32,7 +32,12 @@ export interface LinkOptions {
 
 /** Browser connections at once; a connection that has not shaken hands by then is closed. */
 const MAX_CONNECTIONS = 32;
-const HANDSHAKE_MS = 10_000;
+/** Account handshakes include an online authorize round trip (token refresh ≤15s + authorize ≤15s), so the
+ *  old 10s limit failed slow reconnects; 45s covers the whole approval budget with margin. */
+const HANDSHAKE_MS = 45_000;
+/** The relay pings every 25s; this much silence on the outbound stream means the TCP path is dead (half-open
+ *  after sleep or a network switch) and the stream must be reopened instead of waiting forever. */
+const IDLE_MS = 60_000;
 /** Messages waiting to go out on one connection (a stalled relay or browser): beyond this it is closed. */
 const MAX_QUEUED = 1000;
 /** 한 배치(채널 메시지 1개)에 싣는 스트림 이벤트 상한.
@@ -260,6 +265,12 @@ export function startLink(opts: LinkOptions): Link {
     while (!stopped) {
       const ac = new AbortController();
       current = ac;
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const armIdle = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => ac.abort(), IDLE_MS);
+      };
+      armIdle();
       try {
         const res = await fetch(`${base}/relay/d/${opts.daemonId}/stream`, { headers: auth, signal: ac.signal });
         if (res.status === 401) throw new Error('the relay rejected the token ("remote.relay.token")');
@@ -272,6 +283,7 @@ export function startLink(opts: LinkOptions): Link {
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
+          armIdle();
           buf += value;
           for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
             const block = buf.slice(0, i);
@@ -302,8 +314,11 @@ export function startLink(opts: LinkOptions): Link {
         }
       } catch (e) {
         if (stopped) return;
-        if (!announced) opts.log(`Relay connection lost (${(e as Error).message}); retrying…`);
+        const why = ac.signal.aborted ? `no data from relay for ${Math.round(IDLE_MS / 1000)}s` : (e as Error).message;
+        if (!announced) opts.log(`Relay connection lost (${why}); retrying…`);
         announced = true;
+      } finally {
+        if (idleTimer) clearTimeout(idleTimer);
       }
       for (const id of [...connections.keys()]) drop(id); // the relay ends them too; browsers shake hands again
       if (stopped) return;

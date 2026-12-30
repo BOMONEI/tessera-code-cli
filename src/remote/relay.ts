@@ -22,8 +22,9 @@ const MAX_BODY = 2_000_000;
 const MAX_DAEMONS = 16;
 const MAX_CONNECTIONS = 32; // per daemon
 const HEARTBEAT_MS = 25_000;
-/** A browser connection the daemon has not answered by then (no handshake) is closed: idle ones cannot fill the slots. */
-const ANSWER_MS = 15_000;
+/** A browser connection the daemon has not answered by then (no handshake) is closed: idle ones cannot fill the
+ *  slots. It must outlast the daemon's handshake window (45s), which includes account approval round trips. */
+const ANSWER_MS = 50_000;
 /** What a browser may send before the daemon answered: a handshake is well under 1 KB. */
 const MAX_BEFORE_ANSWER = 8_000;
 /** A reader this far behind (a stalled stream) is disconnected instead of buffering more. */

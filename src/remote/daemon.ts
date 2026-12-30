@@ -4,7 +4,8 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { chmod, mkdir, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { GLOBAL_CONFIG, HOME_DIR, type AccountState } from '../config.js';
+import { GLOBAL_CONFIG, HOME_DIR, saveGlobalSetting, type AccountState } from '../config.js';
+import { accountRefreshDue, refreshAccount } from '../account.js';
 import { SessionController } from './controller.js';
 import { Devices } from './devices.js';
 import type { Decision, Sequenced, SessionList, SessionState, StoredSession } from './protocol.js';
@@ -396,8 +397,23 @@ export async function serve(opts: ServeOptions): Promise<void> {
         accountAuth: async (req) => {
           const acc = await savedAccount();
           if (!acc?.accessToken) return false;
+          // Lazy token refresh: the daemon can be idle for hours, and the access token expires after one hour
+          // (same as app.ts) — renew it when due and persist the new one, so a reconnection after idle still works.
+          let account = acc;
+          if (accountRefreshDue(acc)) {
+            // Cap the token refresh at 15s (refreshAccount itself allows 30s): the handshake timer (45s) must cover
+            // the refresh plus the authorize call below (15s), so a slow refresh cannot kill a valid reconnect.
+            const baseFetch = opts.fetch ?? fetch;
+            const refreshFetch: typeof fetch = (input, init) => baseFetch(input, { ...init, signal: AbortSignal.timeout(15_000) });
+            const fresh = await refreshAccount(acc, refreshFetch);
+            if (fresh) {
+              await saveGlobalSetting('account', fresh).catch(() => {});
+              account = fresh;
+            }
+            // Refresh failed (offline, refused): fall through with the old token — a 401 on the authorize call denies it.
+          }
           const { authorizeAccountConnection } = await import('./register.js');
-          return authorizeAccountConnection(acc, daemonId, req, opts.fetch);
+          return authorizeAccountConnection(account, daemonId, req, opts.fetch);
         },
       }),
       // Everything after "#" stays in the phone: the relay never sees the key or the pairing code.
