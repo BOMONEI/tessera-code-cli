@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.45 — 2026-12-31
+
+### Added
+- **Dangerous permission mode works on remote sessions.** `serve` and the app now accept `dangerous` like the TUI:
+  `/mode dangerous` (or the mode dropdown in the app) skips every permission check, including destructive bash
+  commands and files outside the project, and a session saved with `"permissionMode": "dangerous"` no longer falls
+  back to `bypass`.
+
 ## 0.8.44 — 2026-12-31
 
 ### Changed

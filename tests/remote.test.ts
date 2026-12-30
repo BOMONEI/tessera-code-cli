@@ -173,7 +173,7 @@ describe('SessionController', () => {
     const c = new SessionController(fakeApp(async function* () {}).app);
     c.send('/auth sk-secret-0123456789');
     await waitIdle(c);
-    c.send('/mode dangerous');
+    c.send('/mode bogus');
     await waitIdle(c);
     c.send('/mode');
     await waitIdle(c);
@@ -181,8 +181,8 @@ describe('SessionController', () => {
     expect(JSON.stringify(c.events().events)).not.toContain('secret-0123');
     expect(errors).toEqual([
       '/auth is not available remotely; run it on the computer.',
-      '/mode dangerous can only be set on the computer.',
-      'Give the mode: /mode default, /mode acceptEdits, /mode plan or /mode bypass.',
+      '/mode bogus is not a mode. Choose: default, acceptEdits, plan, bypass or dangerous.',
+      'Give the mode: /mode default, /mode acceptEdits, /mode plan, /mode bypass or /mode dangerous.',
     ]);
   });
 
@@ -203,18 +203,19 @@ describe('SessionController', () => {
     expect(c.state().busy).toBeUndefined();
   });
 
-  it('switches the mode for the session only, bypass included, and refuses commands that change this computer', async () => {
+  it('switches the mode for the session only, dangerous included, and refuses commands that change this computer', async () => {
     const f = fakeApp(async function* () {});
     const c = new SessionController(f.app);
-    for (const cmd of ['/mode plan', '/mode bypass', '/skill install https://example.com/x.git', '/mcp reload', '/agents multi']) {
+    for (const cmd of ['/mode plan', '/mode bypass', '/mode dangerous', '/skill install https://example.com/x.git', '/mcp reload', '/agents multi']) {
       c.send(cmd);
       await waitIdle(c);
     }
-    expect(f.app.permissions.mode).toBe('bypass');
+    expect(f.app.permissions.mode).toBe('dangerous');
     const lines = c.events().events.filter((e) => e.event.kind === 'info' || e.event.kind === 'error').map((e) => (e.event as { text: string }).text);
     expect(lines).toEqual([
       'Permission mode: plan (this session only)',
       'Permission mode: bypass (this session only)',
+      'Permission mode: dangerous (this session only)',
       '/skill install is not available remotely; run it on the computer.',
       '/mcp reload is not available remotely; run it on the computer.',
       '/agents is not available remotely; run it on the computer.',

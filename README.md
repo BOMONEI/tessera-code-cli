@@ -335,8 +335,8 @@ continues with the manual pairing link.
 
 Safeguards: the server answers only requests for its own host name, from its own page, with a paired device's
 token; the page cannot load anything from elsewhere (model output is shown with HTML escaped). Remote changes stay in
-the session and never alter this computer's setup: a session never runs in `dangerous` mode (it falls back to
-`bypass`), `/mode` switches only that session and only to `default`, `acceptEdits` or `plan`, permission answers are
+the session and never alter this computer's setup: `/mode` switches only that session (`default`, `acceptEdits`,
+`plan`, `bypass` or `dangerous` — which skips every permission check), permission answers are
 remembered for the session at most (no "always" rules), and `/auth`, `/rule`, `/providers`, `/permissions`,
 `/agents`, `/copy`, `/keys`, `/exit`, `/skills` (install/create/remove) and `/mcp reload` are refused. Project hooks and
 MCP servers run only if the project was trusted at the computer before. At most 8 sessions are open at once. On macOS

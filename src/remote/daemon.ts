@@ -300,8 +300,7 @@ export class Daemon implements Hub {
         // Nobody is at the computer to answer: project hooks and MCP servers run only if trusted there before.
         confirmTrust: async () => false,
       });
-      // "dangerous" (no prompts at all) is for someone watching the screen; remotely the guard stays on.
-      if (app.permissions.mode === 'dangerous') app.permissions.mode = 'bypass';
+      // Every permission mode is available remotely, dangerous included (no permission checks at all, like the TUI).
       controller = new SessionController(app);
       // 서브에이전트 보고가 오면 TUI(src/ui/tui/App.tsx)처럼 자동으로 이어서 턴을 시작한다 —
       // 원격 세션은 여기서 onAutoTurn을 안 심어 보고가 pendingReports에 쌓인 채 다음 사용자

@@ -123,7 +123,7 @@ the boundary; everything below keeps that boundary tight and keeps the computer'
 | Token theft by other local servers | Token in `localStorage`, not a cookie |
 | XSS through model output | Markdown rendered with raw HTML escaped, links only `http(s):`/`mailto:`, images as text; everything else via `textContent`; CSP `default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self' data:` |
 | Opening sessions anywhere | `remote.roots` (realpath, symlinks resolved); absent or empty, the directory `serve` started in, with a warning when that is `~` or `/` |
-| Escalating permissions | `dangerous` falls back to `bypass`; `/mode` switches only the session and only to `default`/`acceptEdits`/`plan`; permission answers at most `allow-session` (no rules saved), sensitive ones `allow-once` |
+| Escalating permissions | `/mode` switches only the session, to `default`/`acceptEdits`/`plan`/`bypass`/`dangerous` (`dangerous` skips every permission check); permission answers at most `allow-session` (no rules saved), sensitive ones `allow-once` |
 | Changing the computer's setup | Refused remotely: `/auth`, `/rule`, `/providers`, `/permissions`, `/agents`, `/copy`, `/keys`, `/exit`, `/skills` (install/create/remove), `/mcp reload` |
 | Untrusted project settings | `confirmTrust` answers no: hooks and MCP servers run only if trusted at the computer before |
 | Secrets in the record | `/auth <key>` is stored redacted; blocked-command errors never echo arguments |

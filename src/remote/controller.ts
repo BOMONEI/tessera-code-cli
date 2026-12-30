@@ -37,13 +37,14 @@ const BLOCKED_COMMANDS = new Set([
  * would start MCP servers added to the project since it was trusted. */
 const BLOCKED_SUBCOMMANDS: Record<string, RegExp> = { skill: /^(new|install|remove)\b/i, mcp: /^reload\b/i };
 /** Permission modes a remote session may switch to (for this session only; the saved default is not changed).
- * "dangerous" stays computer-only: it skips every prompt, and nobody is watching the screen remotely. */
+ * dangerous skips every permission check, exactly like the TUI's /mode dangerous. */
 const REMOTE_MODES: Record<string, PermissionMode> = {
   default: 'default',
   acceptEdits: 'acceptEdits',
   edit: 'acceptEdits',
   plan: 'plan',
   bypass: 'bypass',
+  dangerous: 'dangerous',
 };
 /** Tool output beyond this is cut for the remote view (the model still got all of it). */
 const MAX_OUTPUT = 20_000;
@@ -262,7 +263,10 @@ export class SessionController {
           this.emit({ kind: 'info', text: `Permission mode: ${mode} (this session only)` });
           this.pushState();
         } else {
-          this.emit({ kind: 'error', text: args ? `/mode ${args} can only be set on the computer.` : 'Give the mode: /mode default, /mode acceptEdits, /mode plan or /mode bypass.' });
+          this.emit({
+            kind: 'error',
+            text: args ? `/mode ${args} is not a mode. Choose: default, acceptEdits, plan, bypass or dangerous.` : 'Give the mode: /mode default, /mode acceptEdits, /mode plan, /mode bypass or /mode dangerous.',
+          });
         }
       } else {
         const { runCommand } = await import('../commands.js');
