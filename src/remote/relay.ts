@@ -78,7 +78,7 @@ export interface RelayServer {
 
 const digest = (s: string) => createHash('sha256').update(s).digest();
 
-export async function startRelay(opts: { port: number; host?: string; token: string; log?: (line: string) => void; connectionTtlMs?: number; reapIntervalMs?: number }): Promise<RelayServer> {
+export async function startRelay(opts: { port: number; host?: string; token: string; log?: (line: string) => void; connectionTtlMs?: number; reapIntervalMs?: number; heartbeatMs?: number }): Promise<RelayServer> {
   if (opts.token.length < 32) throw new Error('The relay token must be at least 32 characters (e.g. `openssl rand -base64 32`).');
   const tokenDigest = digest(opts.token);
   const daemons = new Map<string, Daemon>();
@@ -87,10 +87,14 @@ export async function startRelay(opts: { port: number; host?: string; token: str
   const ttl = opts.connectionTtlMs ?? CONNECTION_TTL_MS;
   const reapMs = opts.reapIntervalMs ?? REAP_INTERVAL_MS;
 
-  const sse = (res: ServerResponse) => {
+  const sse = (res: ServerResponse, onBeat?: () => void) => {
     res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive', 'x-accel-buffering': 'no', ...HEADERS, ...CORS_HEADERS });
     res.write(': open\n\n'); // send the headers through proxies that wait for a body
-    const beat = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
+    const beat = setInterval(() => {
+      if (res.destroyed) return;
+      res.write(': ping\n\n');
+      onBeat?.(); // ping이 성공적으로 나갔다 = 그 스트림의 상대가 아직 살아 있다 — 유휴 회수 기준 갱신
+    }, opts.heartbeatMs ?? HEARTBEAT_MS);
     res.on('close', () => clearInterval(beat));
   };
   /** Writes an event to a stream; one whose reader stopped reading is ended rather than buffered without limit. */
@@ -188,7 +192,11 @@ export async function startRelay(opts: { port: number; host?: string; token: str
         reclaimOldest(d); // 한도에 걸리면 가장 오래 유휴인 answered 슬롯부터 회수해 자리를 낸다
         if (d.connections.size >= MAX_CONNECTIONS) throw new ApiError(429, 'Too many connections');
       }
-      sse(res);
+      // 브라우저 스트림: : ping 송신 성공이 곧 생존 신호다 — 조용히 듣고만 있는 정상 브라우저를
+      // 유휴 TTL로 죽이지 않도록 ping마다 last를 갱신한다 (0.8.40 회귀 수정).
+      sse(res, () => {
+        c.last = Date.now();
+      });
       const c: Connection = { res, answered: false, early: 0, last: Date.now(), timer: setTimeout(() => c.answered || res.end(), ANSWER_MS) };
       d.connections.set(conn, c);
       toDaemon(d, { conn, type: 'open' });

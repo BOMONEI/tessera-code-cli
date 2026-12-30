@@ -163,7 +163,7 @@ async function setup(
   accountAuth?: (req: { acct: string; devicePub: string; proof: string; name: string }) => Promise<boolean | AccountAuthorization>,
   opts?: {
     relay?: { connectionTtlMs?: number; reapIntervalMs?: number };
-    link?: { connectionTtlMs?: number; reapIntervalMs?: number };
+    link?: { idleMs?: number };
   },
 ) {
   const relay = await startRelay({ port: 0, token: TOKEN, ...opts?.relay });
@@ -507,6 +507,30 @@ describe('idle connection reaping', () => {
     }
   }, 15_000);
 
+  it('a quiet but alive browser connection is kept: relay pings refresh its liveness (0.8.40 회귀)', async () => {
+    // 0.8.40 회귀: answered 연결의 유휴 TTL 회수가 "아무 메시지 없음"을 죽음으로 봤는데, 브라우저는 읽기만 하고
+    // 조용히 듣는 게 정상이다(relay ping이 살아 있음을 증명). ping 송신 성공을 생존 신호로 갱신해야 한다.
+    const relay = await startRelay({ port: 0, token: TOKEN, connectionTtlMs: 300, reapIntervalMs: 50, heartbeatMs: 100 });
+    const base = `http://127.0.0.1:${relay.port}`;
+    const daemonId = 'test-daemon-quiet-alive';
+    const d = await fakeDaemon(base, daemonId);
+    const id = 'quiet-conn-xxxxxxxxxxxx';
+    const ac = new AbortController();
+    const res = await fetch(`${base}/relay/c/${daemonId}/stream?conn=${id}`, { signal: ac.signal });
+    expect(res.status).toBe(200);
+    await d.answer(id);
+    try {
+      // TTL(300ms)의 5배 동안 메시지 없이 대기 — ping(100ms)이 liveness를 갱신하므로 회수되면 안 된다.
+      await new Promise((r) => setTimeout(r, 1_500));
+      expect(d.events.some((e) => e.type === 'close' && e.conn === id)).toBe(false);
+    } finally {
+      ac.abort();
+      d.ac.abort();
+      await d.drain;
+      await relay.close();
+    }
+  }, 15_000);
+
   it('at the connection cap, reclaims the oldest-idle answered slot to admit a new connection', async () => {
     const relay = await startRelay({ port: 0, token: TOKEN }); // reaper가 끼어들지 않게 기본 TTL 사용
     const base = `http://127.0.0.1:${relay.port}`;
@@ -527,10 +551,9 @@ describe('idle connection reaping', () => {
     }
   }, 15_000);
 
-  it('an active connection is never reaped, even with a short TTL on both relay and link', async () => {
+  it('an active connection is never reaped, even with a short TTL on the relay', async () => {
     const t = await setup(undefined, {
       relay: { connectionTtlMs: 500, reapIntervalMs: 100 },
-      link: { connectionTtlMs: 500, reapIntervalMs: 100 },
     });
     try {
       const phone = await generateKeyPair(false);
@@ -550,19 +573,4 @@ describe('idle connection reaping', () => {
     }
   }, 15_000);
 
-  it('the link reaps its own idle answered connection: the browser stream is ended', async () => {
-    // relay 쪽 TTL은 기본(90s)이므로, 이 시간 안에 스트림이 끝긴다면 link의 reaper가 한 일이다.
-    const t = await setup(undefined, { link: { connectionTtlMs: 400, reapIntervalMs: 100 } });
-    try {
-      const phone = await generateKeyPair(false);
-      const dev = await connectDevice(t.base, t.daemonId, t.daemonPub, phone, t.devices.newPairingCode());
-      if ('error' in dev) throw new Error(dev.error);
-      await dev.request({ id: 'a', method: 'GET', path: '/api/sessions' });
-      expect(await dev.receive()).toMatchObject({ id: 'a', status: 200 });
-      // 무활동 → link의 reaper가 close(드롭 + relay에 close 통지) → 브라우저 SSE가 끝긴다.
-      await expect(dev.receive()).rejects.toThrow(/closed/);
-    } finally {
-      await t.done();
-    }
-  }, 15_000);
 });

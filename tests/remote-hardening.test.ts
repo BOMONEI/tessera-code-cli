@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ANSWER_MS, CONNECTION_TTL_MS, HEARTBEAT_MS } from '../src/remote/relay.js';
-import { HANDSHAKE_MS, IDLE_MS, LINK_CONNECTION_TTL_MS, startLink } from '../src/remote/link.js';
+import { HANDSHAKE_MS, IDLE_MS, startLink } from '../src/remote/link.js';
 import type { Devices } from '../src/remote/devices.js';
 import type { Hub } from '../src/remote/server.js';
 
@@ -24,11 +24,12 @@ describe('remote timeout budget (상수 관계 고정)', () => {
     expect(75_000).toBeGreaterThan(IDLE_MS);
   });
 
-  it('연결 회수 TTL(90s)은 idle watchdog(60s)보다 길어야 한다', () => {
-    // 유휴 회수는 정말 죽은 연결만 거둬야 하고, 지터로 잠깐 조용한 정상 채널은 살려 둔다.
-    expect(LINK_CONNECTION_TTL_MS).toBeGreaterThan(IDLE_MS);
+  it('유휴 회수 TTL(90s)은 relay ping 주기(10s)에 비해 충분히 길어야 한다', () => {
+    // 회수 판정은 relay가 한다(데몬은 브라우저 생존을 볼 수 없다): relay ping 송신 성공이 생존 신호이고
+    // ping 주기에 비해 TTL이 충분히 커야 한두 번의 송신 지연으로 정상 연결이 회수되지 않는다.
+    // 0.8.40 회귀 방지: 데몬 link에 연결 TTL reaper를 다시 넣으면 조용한 정상 연결이 90초마다 죽는다.
+    expect(CONNECTION_TTL_MS).toBeGreaterThanOrEqual(HEARTBEAT_MS * 5);
     expect(CONNECTION_TTL_MS).toBeGreaterThan(IDLE_MS);
-    expect(LINK_CONNECTION_TTL_MS).toBe(CONNECTION_TTL_MS); // relay와 데몬이 같은 값을 유지한다
   });
 
   it('데몬 핸드셰이크 예산(45s)은 relay의 ANSWER_MS(50s) 안에 들어야 한다', () => {

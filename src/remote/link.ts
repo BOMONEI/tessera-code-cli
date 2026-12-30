@@ -22,9 +22,6 @@ export interface LinkOptions {
   hub: Hub;
   devices: Devices;
   log: (line: string) => void;
-  /** 테스트 주입용: 유휴 연결 회수 TTL과 검사 주기(ms) — 기본 LINK_CONNECTION_TTL_MS / REAP_INTERVAL_MS. */
-  connectionTtlMs?: number;
-  reapIntervalMs?: number;
   /** 테스트 주입용: relay 스트림 idle watchdog(ms) — 기본 IDLE_MS(60s). 이 시간 무수신이면 abort 후 재연결한다. */
   idleMs?: number;
   /**
@@ -47,12 +44,6 @@ export const HANDSHAKE_MS = 45_000;
 /** The relay pings every 25s; this much silence on the outbound stream means the TCP path is dead (half-open
  *  after sleep or a network switch) and the stream must be reopened instead of waiting forever. */
 export const IDLE_MS = 60_000;
-/** Handshake가 끝난 연결이 이 시간 동안 송수신이 없으면 회수한다: 네트워크 단절로 close 통지 없이 사라진 브라우저가
- *  슬롯을 영원히 점유하는 것을 막는다. relay ping(10s) 9회분 + 데몬 스트림 idle watchdog(60s)보다 길고, relay 쪽
- *  reaper(relay.ts CONNECTION_TTL_MS)와 같은 90s라서 양쪽이 같이 정리한다. */
-export const LINK_CONNECTION_TTL_MS = 90_000;
-/** 유휴 연결 회수 검사 주기 (TTL의 1/3 — 검사 3회 안에 TTL 초과를 잡는다). */
-const REAP_INTERVAL_MS = 30_000;
 /** Messages waiting to go out on one connection (a stalled relay or browser): beyond this it is closed. */
 const MAX_QUEUED = 1000;
 /** 한 배치(채널 메시지 1개)에 싣는 스트림 이벤트 상한.
@@ -132,8 +123,6 @@ export function startLink(opts: LinkOptions): Link {
   const base = opts.relay.replace(/\/+$/, '');
   const auth = { authorization: `Bearer ${opts.token}` };
   const connections = new Map<string, Connection>();
-  const ttl = opts.connectionTtlMs ?? LINK_CONNECTION_TTL_MS;
-  const reapMs = opts.reapIntervalMs ?? REAP_INTERVAL_MS;
   let stopped = false;
   let current: AbortController | undefined;
   const status: LinkStatusSnapshot = { connected: false, reconnects: 0, refusals: [] };
@@ -222,13 +211,10 @@ export function startLink(opts: LinkOptions): Link {
     if (oldest) close(oldest[0]);
   }
 
-  // 유휴 회수(reaper): TTL 동안 송수신이 없는 answered 연결을 끊는다. close는 채널 객체를 버리는 것이라
-  // 다른 연결의 E2E 카운터 상태는 그대로다 (relay에 보내는 {conn, close:true}는 평문 제어 명령).
-  const reaper = setInterval(() => {
-    const now = Date.now();
-    for (const [connId, c] of connections) if (c.channel && now - c.last >= ttl) close(connId);
-  }, reapMs);
-  reaper.unref();
+  // NOTE: 데몬은 브라우저의 생존을 알 수 없다(relay ping은 relay→브라우저 방향이라 데몬에는 안 보인다).
+  // 그래서 answered 연결의 유휴 TTL 회수는 데몬이 아니라 relay가 한다 — relay는 ping을 실제로 보내는 쪽이라
+  // pong(ping 송신 성공)을 생존 신호로 쓴다. 데몬 쪽 정리는 relay의 close 통지와 relay 스트림 유실 시 전체 드롭이
+  // 맡는다 (조용한 정상 연결을 TTL로 죽이면 사용자 세션이 90초마다 재연결이 된다 — 0.8.40 회귀).
 
   async function onMessage(connId: string, c: Connection, data: string): Promise<void> {
     c.last = Date.now();
@@ -431,7 +417,6 @@ export function startLink(opts: LinkOptions): Link {
     close: () => {
       stopped = true;
       status.connected = false;
-      clearInterval(reaper);
       current?.abort();
       for (const id of [...connections.keys()]) drop(id);
     },

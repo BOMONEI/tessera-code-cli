@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.41 — 2026-12-31
+
+### Fixed
+- **Quiet but healthy remote sessions no longer reconnect every ~90 seconds.** 0.8.40's idle-slot reaper closed an
+  answered browser connection after 90s without daemon-side traffic — but a browser that is only reading or typing
+  makes no traffic at all, so every open session got cut mid-conversation. The daemon-side reaper is gone; the relay
+  now treats a successful ping write to the browser stream as the connection's liveness signal, so only genuinely
+  vanished browsers are reclaimed.
+
 ## 0.8.40 — 2026-12-31
 
 ### Added
