@@ -285,9 +285,6 @@ export function PermissionPrompt({ req, onDecide, onInterrupt }: { req: Permissi
 
 export interface WelcomeInfo {
   version: string;
-  model: string;
-  thinking?: boolean;
-  cwd: string;
   session: string;
   /** Extra lines: MCP status, warnings, resume info. */
   notes: string[];
@@ -334,13 +331,10 @@ export function middleEllipsis(text: string, max: number): string {
   return `${head.join('')}…${tail.join('')}`;
 }
 
-/** Startup card ("thumbnail"): icon plus name, version, model and key hints. */
+/** Startup card ("thumbnail"): mark plus name, version and key hints. Path and model live in the HUD. */
 export function WelcomeCard({ info }: { info: WelcomeInfo }) {
   const columns = process.stdout.columns ?? 80;
   const wide = columns >= 64;
-  const home = process.env.HOME ?? '';
-  // Fit on one line: border+padding (6) + icon and gap (15 when shown) + label (8).
-  const cwd = middleEllipsis(home && info.cwd.startsWith(home) ? '~' + info.cwd.slice(home.length) : info.cwd, columns - (wide ? 29 : 14));
   return (
     <Box flexDirection="column">
       <Box borderStyle="round" borderColor="#6366f1" paddingX={2} paddingY={0} gap={3}>
@@ -356,15 +350,6 @@ export function WelcomeCard({ info }: { info: WelcomeInfo }) {
           <Text>
             <Text color="#64748b">version </Text>
             <Text color="#facc15">{info.version}</Text>
-          </Text>
-          <Text>
-            <Text color="#64748b">model   </Text>
-            {middleEllipsis(info.model, 40)}
-            {info.thinking === undefined ? '' : <Text color={info.thinking ? '#c084fc' : '#64748b'}>{info.thinking ? ' · thinking' : ' · fast'}</Text>}
-          </Text>
-          <Text>
-            <Text color="#64748b">cwd     </Text>
-            {cwd}
           </Text>
         </Box>
       </Box>

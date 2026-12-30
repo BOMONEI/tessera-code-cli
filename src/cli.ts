@@ -75,7 +75,7 @@ const program = new Command();
 
 program
   .name('tessera-code')
-  .description('Fast, precise coding agent powered by OpenCode Go')
+  .description('Fast, precise coding agent for your terminal')
   .version(VERSION, '-v, --version')
   .argument('[prompt...]', 'initial prompt')
   .option('-p, --print', 'run the prompt non-interactively, print the answer and exit')

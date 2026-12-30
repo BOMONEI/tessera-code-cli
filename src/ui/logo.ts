@@ -1,38 +1,101 @@
 /**
- * tessera-code icon: a "T" laid in mosaic tiles (tessera = a mosaic tile). One pixel map drives the terminal
- * icon (half-block characters, two pixels per cell) and the SVG/PNG assets (scripts/gen-assets.ts).
+ * tessera-code mark — four mosaic tiles (tessera = a mosaic tile) in a 2×2 grid, after the app's TesseraMark:
+ * blue → indigo → violet → pink gradients, the bottom-right tile tilted 8°. One geometry drives the terminal icon
+ * (half-block characters, two pixels per cell) and the SVG/PNG assets (scripts/gen-assets.ts).
  *
- *   .  transparent      t  mosaic tile (color varies per position)      W  letter
+ * Terminal pixel map: 14×14, four rounded 6×6 tiles with a 2-pixel grout gap. Each tile is a linear gradient
+ * (from → to in tile-local uv space, two colors).
  */
-export const ICON_MAP = [
-  '..tttttttt..',
-  '.tttttttttt.',
-  'ttWWWWWWWWtt',
-  'ttWWWWWWWWtt',
-  'tttttWWttttt',
-  'tttttWWttttt',
-  'tttttWWttttt',
-  'tttttWWttttt',
-  'tttttWWttttt',
-  'tttttWWttttt',
-  '.tttttttttt.',
-  '..tttttttt..',
-];
+const GRID = 14;
+const TILE = 6;
+const GAP = 2;
+const FAR = TILE + GAP;
+const RADIUS = 1.8;
 
-const TILES = ['#0ea5e9', '#14b8a6', '#6366f1', '#8b5cf6', '#0891b2', '#7c3aed', '#2563eb', '#0d9488'];
-const LETTER = ['#fefce8', '#fde68a'];
-
-/** Deterministic per-pixel color, so the mosaic looks hand-laid but never changes. */
-export function pixelColor(x: number, y: number): string | undefined {
-  const c = ICON_MAP[y]?.[x];
-  if (c === undefined || c === '.') return undefined;
-  const h = (x * 73856093) ^ (y * 19349663);
-  if (c === 'W') return LETTER[Math.abs(h) % LETTER.length];
-  return TILES[Math.abs(h) % TILES.length];
+interface Tile {
+  char: string;
+  /** tile origin in the pixel grid */
+  x: number;
+  y: number;
+  /** rotation around the tile's own center (the app mark tilts the bottom-right tile 8°) */
+  rotate?: number;
+  /** gradient direction in tile-local uv space: from → to (colors: from → to) */
+  from: [number, number];
+  to: [number, number];
+  colors: [string, string];
 }
 
-export const ICON_WIDTH = ICON_MAP[0]!.length;
-export const ICON_HEIGHT = ICON_MAP.length;
+const TILES: Tile[] = [
+  { char: 'a', x: 0, y: 0, from: [0, 0], to: [1, 1], colors: ['#6b8afd', '#4a52f0'] },
+  { char: 'b', x: FAR, y: 0, from: [1, 0], to: [0, 1], colors: ['#a06bfd', '#6b8afd'] },
+  { char: 'c', x: 0, y: FAR, from: [0, 1], to: [1, 0], colors: ['#8f7bff', '#c47bff'] },
+  { char: 'd', x: FAR, y: FAR, rotate: 8, from: [1, 1], to: [0, 0], colors: ['#c47bff', '#ff8fa8'] },
+];
+
+function hexToRgb(hex: string): [number, number, number] {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function mix(a: string, b: string, t: number): string {
+  const ca = hexToRgb(a);
+  const cb = hexToRgb(b);
+  const channel = (i: number) => Math.round(ca[i]! + (cb[i]! - ca[i]!) * t);
+  return `#${[0, 1, 2].map((i) => channel(i).toString(16).padStart(2, '0')).join('')}`;
+}
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+/** The pixel's local position inside `tile` (0..TILE) when its center falls in the rounded tile, else undefined. */
+function tileLocal(tile: Tile, px: number, py: number): [number, number] | undefined {
+  let x = px + 0.5 - tile.x;
+  let y = py + 0.5 - tile.y;
+  if (tile.rotate) {
+    const c = TILE / 2;
+    const a = (tile.rotate * Math.PI) / 180;
+    const dx = x - c;
+    const dy = y - c;
+    x = dx * Math.cos(a) + dy * Math.sin(a) + c; // inverse of the tile's rotation
+    y = -dx * Math.sin(a) + dy * Math.cos(a) + c;
+  }
+  const straight = TILE / 2 - RADIUS;
+  const qx = Math.max(Math.abs(x - TILE / 2) - straight, 0);
+  const qy = Math.max(Math.abs(y - TILE / 2) - straight, 0);
+  return qx * qx + qy * qy <= RADIUS * RADIUS ? [x, y] : undefined;
+}
+
+/** The gradient color at local position (lx, ly) of `tile`. */
+function gradientAt(tile: Tile, lx: number, ly: number): string {
+  const u = clamp01(lx / TILE);
+  const v = clamp01(ly / TILE);
+  const gx = tile.to[0] - tile.from[0];
+  const gy = tile.to[1] - tile.from[1];
+  const t = clamp01(((u - tile.from[0]) * gx + (v - tile.from[1]) * gy) / (gx * gx + gy * gy || 1));
+  return mix(tile.colors[0], tile.colors[1], t);
+}
+
+/** Pixel map of the mark: tile letters (a-d) and '.' for transparent — kept as rows for reference/tests. */
+export const ICON_MAP: string[] = [];
+const PIXEL_COLORS: Array<Array<string | undefined>> = [];
+for (let y = 0; y < GRID; y++) {
+  let row = '';
+  const colors: Array<string | undefined> = [];
+  for (let x = 0; x < GRID; x++) {
+    const hit = TILES.map((tile) => ({ tile, local: tileLocal(tile, x, y) })).find((h) => h.local);
+    row += hit ? hit.tile.char : '.';
+    colors.push(hit ? gradientAt(hit.tile, hit.local![0], hit.local![1]) : undefined);
+  }
+  ICON_MAP.push(row);
+  PIXEL_COLORS.push(colors);
+}
+
+/** Deterministic color of a pixel of the mark, or undefined for a transparent one. */
+export function pixelColor(x: number, y: number): string | undefined {
+  return PIXEL_COLORS[y]?.[x];
+}
+
+export const ICON_WIDTH = GRID;
+export const ICON_HEIGHT = GRID;
 
 export interface IconCell {
   char: string;
@@ -58,11 +121,6 @@ export function iconCells(): IconCell[][] {
   return rows;
 }
 
-function hexToRgb(hex: string): [number, number, number] {
-  const n = parseInt(hex.slice(1), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
 /** Truecolor ANSI rendering for non-Ink output (REPL / print banners). */
 export function iconAnsi(): string[] {
   return iconCells().map((row) =>
@@ -77,38 +135,49 @@ export function iconAnsi(): string[] {
   );
 }
 
-/** SVG icon: rounded mosaic tiles with grout gaps, optionally on a dark app-icon plate. */
-export function iconSvg(size = 512, plate = true): string {
-  const inset = plate ? size * 0.12 : 0;
-  const cell = (size - inset * 2) / ICON_WIDTH;
-  const gap = cell * 0.1;
-  const tiles: string[] = [];
-  for (let y = 0; y < ICON_HEIGHT; y++) {
-    for (let x = 0; x < ICON_WIDTH; x++) {
-      const color = pixelColor(x, y);
-      if (!color) continue;
-      tiles.push(
- `<rect x="${(inset + x * cell + gap / 2).toFixed(2)}" y="${(inset + y * cell + gap / 2).toFixed(2)}" width="${(cell - gap).toFixed(2)}" height="${(cell - gap).toFixed(2)}" rx="${(cell * 0.18).toFixed(2)}" fill="${color}"/>`,
-      );
-    }
-  }
-  const bg = plate
-    ? `<defs><linearGradient id="plate" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1020"/><stop offset="1" stop-color="#1e1b4b"/></linearGradient></defs>\n<rect width="${size}" height="${size}" rx="${size * 0.22}" fill="url(#plate)"/>\n`
-    : '';
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">\n<title>tessera-code</title>\n${bg}${tiles.join('\n')}\n</svg>\n`;
+/** The four tiles in the 48-unit viewBox of the app's TesseraMark (SVG assets). */
+const SVG_TILES: Array<{ x: number; y: number; rotate?: string; x1: number; y1: number; x2: number; y2: number; colors: [string, string] }> = [
+  { x: 6, y: 6, x1: 0, y1: 0, x2: 1, y2: 1, colors: ['#6b8afd', '#4a52f0'] },
+  { x: 25, y: 6, x1: 1, y1: 0, x2: 0, y2: 1, colors: ['#a06bfd', '#6b8afd'] },
+  { x: 6, y: 25, x1: 0, y1: 1, x2: 1, y2: 0, colors: ['#8f7bff', '#c47bff'] },
+  { x: 25.5, y: 25.5, rotate: 'rotate(8 34 34)', x1: 1, y1: 1, x2: 0, y2: 0, colors: ['#c47bff', '#ff8fa8'] },
+];
+
+function tileGradientDefs(): string {
+  return SVG_TILES.map(
+    (t, i) =>
+      `<linearGradient id="tg${i + 1}" x1="${t.x1}" y1="${t.y1}" x2="${t.x2}" y2="${t.y2}"><stop offset="0" stop-color="${t.colors[0]}"/><stop offset="1" stop-color="${t.colors[1]}"/></linearGradient>`,
+  ).join('\n');
 }
 
-/** Social/preview thumbnail (1280x640): icon, name and tagline on a dark background. */
+function tileRects(): string {
+  return SVG_TILES.map(
+    (t, i) => `<rect x="${t.x}" y="${t.y}" width="17" height="17" rx="5" fill="url(#tg${i + 1})"${t.rotate ? ` transform="${t.rotate}"` : ''}/>`,
+  ).join('\n');
+}
+
+/** SVG icon: the four-tile mark, optionally on a dark app-icon plate. */
+export function iconSvg(size = 512, plate = true): string {
+  const bg = plate ? `<rect width="${size}" height="${size}" rx="${size * 0.22}" fill="url(#plate)"/>\n` : '';
+  const plateDef = plate
+    ? `<linearGradient id="plate" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1020"/><stop offset="1" stop-color="#1e1b4b"/></linearGradient>\n`
+    : '';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">\n<title>tessera-code</title>\n<defs>\n${plateDef}${tileGradientDefs()}\n</defs>\n${bg}<g transform="scale(${size / 48})">\n${tileRects()}\n</g>\n</svg>\n`;
+}
+
+/** Social/preview thumbnail (1280x640): mark, name and tagline on a dark background. */
 export function thumbnailSvg(version: string): string {
-  const icon = iconSvg(360, false).replace(/^<svg[^>]*>\n<title>[^<]*<\/title>\n/, '').replace(/<\/svg>\n$/, '');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
 <title>tessera-code</title>
-<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1020"/><stop offset="1" stop-color="#1e1b4b"/></linearGradient></defs>
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1020"/><stop offset="1" stop-color="#1e1b4b"/></linearGradient>
+${tileGradientDefs()}</defs>
 <rect width="1280" height="640" fill="url(#bg)"/>
-<g transform="translate(110 140)">${icon}</g>
+<g transform="translate(110 140) scale(7.5)">
+${tileRects()}
+</g>
 <text x="540" y="290" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="84" font-weight="700" fill="#f8fafc">tessera-code</text>
 <text x="544" y="352" font-family="ui-sans-serif, -apple-system, Helvetica, sans-serif" font-size="34" fill="#a5b4fc">Fast, precise coding agent in your terminal</text>
-<text x="544" y="410" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" fill="#64748b">$ tessera-code · v${version} · OpenCode Go</text>
+<text x="544" y="410" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="26" fill="#64748b">$ tessera-code · v${version}</text>
 </svg>
 `;
 }

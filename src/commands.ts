@@ -4,8 +4,8 @@ import { basename, join } from 'node:path';
 import type { App, AgentsMode } from './app.js';
 import { HOME_DIR, SYSTEM_PROMPT_MODES, THINKING_LEVELS, USER_SYSTEM_PROMPT, type McpServerConfig, type SystemPromptMode, type ThinkingLevel } from './config.js';
 import { GO_LIMITS, spendWindows } from './cost/ledger.js';
-import { isZdr, localModels, modelIsZdr, usableModels, type ModelInfo } from './providers/catalog.js';
-import { OPENCODE_GO, allProviderDefs, providerDef, providerIsZdr, providerKey, providerSettings, setProviderSettings, splitModelId } from './providers/registry.js';
+import { isAllowedModel, isZdr, localModels, modelIsZdr, usableModels, type ModelInfo } from './providers/catalog.js';
+import { OPENCODE_GO, PROVIDERS, allProviderDefs, providerDef, providerIsZdr, providerKey, providerSettings, setProviderSettings, splitModelId } from './providers/registry.js';
 import { nonZdrWarning } from './app.js';
 import type { PermissionMode } from './permissions.js';
 import { SessionStore } from './session/store.js';
@@ -709,7 +709,7 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
     async suggest(app) {
       return (await pickableModels(app)).map((m) => ({
         value: m.id,
-        hint: `${m.id === app.agent.model.id ? 'current · ' : ''}${modelIsZdr(m) ? '' : 'non-ZDR · '}ctx ${formatTokens(m.context)} · $${m.cost.input}/$${m.cost.output} per 1M${m.reasoning ? ' · thinking' : ''}`,
+        hint: `${m.id === app.agent.model.id ? 'current · ' : ''}${modelProviderName(m)} · ${modelIsZdr(m) ? '' : 'non-ZDR · '}ctx ${formatTokens(m.context)} · $${m.cost.input}/$${m.cost.output} per 1M${m.reasoning ? ' · thinking' : ''}`,
       }));
     },
   },
@@ -1542,14 +1542,15 @@ function parseCommandFile(name: string, raw: string): SlashCommand {
  *  Never throws: a catalogless stub or an odd app state must not break /auth or /login. */
 async function providerModelChoose(app: App, provider: string): Promise<CommandResult | undefined> {
   try {
-    const models = (await pickableModels(app)).filter((m) => (m.provider ?? OPENCODE_GO) === provider);
+    // A local server chosen explicitly (/auth ollama) may not be in the config yet: probe its /models too.
+    const models = (await pickableModels(app, provider)).filter((m) => (m.provider ?? OPENCODE_GO) === provider);
     if (!models.length || !app.agent.model) return undefined;
     return {
       choose: {
         title: `Models for ${provider === OPENCODE_GO ? 'OpenCode Go' : providerDef(provider)?.name ?? provider}`,
         options: models.map((m) => ({
           label: m.id,
-          hint: `${m.id === app.agent.model.id ? 'current · ' : ''}${modelIsZdr(m) ? '' : 'non-ZDR · '}ctx ${formatTokens(m.context)} · ${m.cost.input === 0 ? 'subscription' : `$${m.cost.input}/$${m.cost.output} per 1M`}${m.reasoning ? ' · thinking' : ''}`,
+          hint: `${m.id === app.agent.model.id ? 'current · ' : ''}${modelProviderName(m)} · ${modelIsZdr(m) ? '' : 'non-ZDR · '}ctx ${formatTokens(m.context)} · ${m.cost.input === 0 ? 'subscription' : `$${m.cost.input}/$${m.cost.output} per 1M`}${m.reasoning ? ' · thinking' : ''}`,
         })),
         select: async (i, save) => {
           const id = models[i]!.id;
@@ -1565,11 +1566,42 @@ async function providerModelChoose(app: App, provider: string): Promise<CommandR
   }
 }
 
-/** Models that can be picked now: OpenCode Go's ZDR ones, connected providers' ones, and what local servers have. */
-async function pickableModels(app: App): Promise<ModelInfo[]> {
-  const local = (await Promise.all(allProviderDefs().filter((p) => p.local).map((p) => localModels(p.id)))).flat();
+/** The provider name shown next to a model in the pickers (OpenCode Go for bare Go model ids). */
+function modelProviderName(m: ModelInfo): string {
+  if (!m.provider || m.provider === OPENCODE_GO) return 'OpenCode Go';
+  return providerDef(m.provider)?.name ?? m.provider;
+}
+
+/**
+ * Providers registered on this install: OpenCode Go once its key is set, providers with a key (config or env),
+ * and local servers or custom endpoints that have a "providers" entry in the config. Providers that were never
+ * registered, or were removed from the config, stay out so their models never show up in the pickers.
+ */
+function registeredProviderIds(app: App): Set<string> {
+  const ids = new Set<string>();
+  if (app.agent?.apiKey || app.apiKeySource) ids.add(OPENCODE_GO);
+  const configured = app.config?.providers ?? {};
+  for (const def of allProviderDefs()) {
+    if (def.id === OPENCODE_GO) continue;
+    const builtin = PROVIDERS.some((p) => p.id === def.id);
+    if (providerKey(def.id) || (!builtin && Boolean(configured[def.id])) || (def.local && Boolean(configured[def.id]))) ids.add(def.id);
+  }
+  return ids;
+}
+
+/**
+ * Models that can be picked now: only those of registered providers (and, for a local server chosen explicitly,
+ * models its /models endpoint reports right now). A stale catalog entry of a removed provider is filtered out too.
+ */
+async function pickableModels(app: App, probeLocal?: string): Promise<ModelInfo[]> {
+  const registered = registeredProviderIds(app);
+  const localDefs = allProviderDefs().filter((p) => p.local && (registered.has(p.id) || p.id === probeLocal));
+  const local = (await Promise.all(localDefs.map((p) => localModels(p.id)))).flat();
   const seen = new Set<string>();
-  return [...usableModels(app.catalog), ...local].filter((m) => !seen.has(m.id) && seen.add(m.id));
+  return [...usableModels(app.catalog ?? []), ...local].filter((m) => {
+    const provider = m.provider ?? OPENCODE_GO;
+    return (registered.has(provider) || provider === probeLocal) && isAllowedModel(m) && !seen.has(m.id) && seen.add(m.id);
+  });
 }
 
 /** Runs a skill directly: its instructions (and the arguments) become the prompt. */

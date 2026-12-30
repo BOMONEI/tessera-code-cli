@@ -2,7 +2,7 @@
 
 <p align="center"><img src="assets/thumbnail.png" alt="tessera-code" width="640"></p>
 
-Fast, precise single-agent coding CLI powered by the [OpenCode Go](https://opencode.ai) subscription.
+Fast, precise single-agent coding CLI for your terminal, with [OpenCode Go](https://opencode.ai) as the default provider and OpenAI, Anthropic, Gemini and many other providers supported.
 Default model: `mimo-v2.6-flash`.
 
 Design goal: **fast and accurate**. One agent, a small toolset (read/write/edit/glob/grep/bash), a short system prompt,
@@ -192,9 +192,9 @@ Rendering uses [LibreOffice](https://www.libreoffice.org) (free), only when a do
 not touch a LibreOffice window you have open. A model that cannot see images gets a message saying so (the default
 `mimo-v2.6-flash` can).
 
-## Other providers
+## Providers
 
-OpenCode Go is the default. Other providers are added with a key and used as `<provider>/<model>`:
+OpenCode Go is the default. Any other provider is added with a key and used as `<provider>/<model>`:
 
 ```
 /auth openai <key>          # saved under "providers" in ~/.tessera-code/config.json

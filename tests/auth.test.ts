@@ -149,6 +149,7 @@ describe('/auth', () => {
     expect((config().providers as Record<string, { apiKey?: string }> | undefined)?.openai?.apiKey).toBe('sk-test-openai-123');
     expect(r.choose?.title).toContain('OpenAI');
     expect(r.choose?.options.map((o) => o.label)).toEqual(['openai/gpt-test']); // only this provider's models
+    expect(r.choose?.options[0]!.hint).toContain('OpenAI'); // model row also names its provider
     const applied = await r.choose!.select(0);
     expect(picked).toEqual(['openai/gpt-test']);
     expect(applied.output).toContain('Model set to openai/gpt-test');

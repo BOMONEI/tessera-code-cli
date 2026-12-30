@@ -4,14 +4,15 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'; // Fragment: HUD 사용량 게이지 주석 처리로 미사용
 import { Box, Static, Text, useApp, useBoxMetrics, useCursor, useInput, useStdout, type DOMElement } from 'ink';
 import Spinner from 'ink-spinner';
 import type { App as Core } from '../../app.js';
 import type { Decision, PermissionMode, PermissionRequest } from '../../permissions.js';
 import { loadCommands, runCommand, type Choice, type CommandResult } from '../../commands.js';
-import { GO_LIMITS, spendWindows, type SpendWindows } from '../../cost/ledger.js';
-import type { GoUsage } from '../../cost/go.js';
+// HUD의 5h/wk/mo 사용량 게이지는 주석 처리됨(아래 bars 블록 참고).
+// import { GO_LIMITS, spendWindows, type SpendWindows } from '../../cost/ledger.js';
+// import type { GoUsage } from '../../cost/go.js';
 import { formatClock, formatTiming, formatTokens, formatUsage, gitBranch, hasSecret, maskSecretInput, notify, outputText, redactSecret, tildePath, toolLabel, toolLabelFull } from '../format.js';
 import { streamTail, trimBlock, visualRows } from '../text.js';
 import { loadMarkdown, markdown } from '../lazy-markdown.js';
@@ -85,14 +86,15 @@ function elapsedLabel(ms: number): string {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
 }
 
-/** Time until a spend window resets, compact: 45m, 3h 05m, 2d 04h. */
-function untilLabel(ms: number): string {
-  const m = Math.max(0, Math.round(ms / 60_000));
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ${String(m % 60).padStart(2, '0')}m`;
-  return `${Math.floor(h / 24)}d ${String(h % 24).padStart(2, '0')}h`;
-}
+// HUD 사용량 게이지 주석 처리로 미사용.
+// /** Time until a spend window resets, compact: 45m, 3h 05m, 2d 04h. */
+// function untilLabel(ms: number): string {
+//   const m = Math.max(0, Math.round(ms / 60_000));
+//   if (m < 60) return `${m}m`;
+//   const h = Math.floor(m / 60);
+//   if (h < 24) return `${h}h ${String(m % 60).padStart(2, '0')}m`;
+//   return `${Math.floor(h / 24)}d ${String(h % 24).padStart(2, '0')}h`;
+// }
 
 // shift+tab cycle. 'dangerous' (never asks) is left out so it is never reached by accident: /mode, config or flag only.
 const MODES: PermissionMode[] = ['default', 'acceptEdits', 'plan', 'bypass'];
@@ -179,9 +181,6 @@ function initialItems(core: Core, width: number, notices: string[], whatsNew?: W
       kind: 'banner',
       card: {
         version: VERSION,
-        model: agent.model.id,
-        thinking: agent.model.reasoning ? agent.thinking : undefined,
-        cwd: core.ctx.cwd,
         session: agent.sessionId,
         notes: [
           ...core.warnings.map((w) => `⚠ ${w}`),
@@ -362,24 +361,25 @@ export function TuiApp({
   const [search, setSearch] = useState<{ query: string; index: number } | undefined>();
   const [thinking, setThinking] = useState(thinkingMode(agent));
   const [mode, setMode] = useState<PermissionMode>(core.permissions.mode);
-  const [spend, setSpend] = useState<SpendWindows | undefined>();
-  /** The Go server's own usage when this is a Go model; the gauges prefer it over the local estimate. */
-  const [go, setGo] = useState<GoUsage | undefined>();
-  /** Re-reads the gauges: the local ledger always, plus the Go server's own numbers when this is a Go model.
-   *  Unchanged values keep the old state object, so an idle screen is not re-rendered while the user types
-   *  (a re-render breaks an IME composition). */
-  const refreshSpend = useCallback(() => {
-    void spendWindows().then((w) =>
-      setSpend((prev) => (prev && w && prev.fiveHour === w.fiveHour && prev.week === w.week && prev.month === w.month ? prev : w)),
-    );
-    void core.goUsage().then((g) =>
-      setGo((prev) =>
-        prev && g && prev.fiveHour === g.fiveHour && prev.week === g.week && prev.month === g.month && prev.fiveHourReset === g.fiveHourReset && prev.weekReset === g.weekReset && prev.monthReset === g.monthReset
-          ? prev
-          : g,
-      ),
-    );
-  }, [core]);
+  // HUD 사용량 게이지 주석 처리로 미사용(spend/go/refreshSpend).
+  // const [spend, setSpend] = useState<SpendWindows | undefined>();
+  // /** The Go server's own usage when this is a Go model; the gauges prefer it over the local estimate. */
+  // const [go, setGo] = useState<GoUsage | undefined>();
+  // /** Re-reads the gauges: the local ledger always, plus the Go server's own numbers when this is a Go model.
+  //  *  Unchanged values keep the old state object, so an idle screen is not re-rendered while the user types
+  //  *  (a re-render breaks an IME composition). */
+  // const refreshSpend = useCallback(() => {
+  //   void spendWindows().then((w) =>
+  //     setSpend((prev) => (prev && w && prev.fiveHour === w.fiveHour && prev.week === w.week && prev.month === w.month ? prev : w)),
+  //   );
+  //   void core.goUsage().then((g) =>
+  //     setGo((prev) =>
+  //       prev && g && prev.fiveHour === g.fiveHour && prev.week === g.week && prev.month === g.month && prev.fiveHourReset === g.fiveHourReset && prev.weekReset === g.weekReset && prev.monthReset === g.monthReset
+  //         ? prev
+  //         : g,
+  //     ),
+  //   );
+  // }, [core]);
   const [mcp, setMcp] = useState(() => mcpCounts(core.mcpStatus));
   /** A newer release, when there is one (checked in the background at most once a day). */
   const [update, setUpdate] = useState<string | undefined>();
@@ -587,7 +587,7 @@ export function TuiApp({
         setPending({ req, resolve });
       });
     bridge.onDiff = (path, diff) => pendingDiffs.current.push({ path, diff });
-    refreshSpend();
+    // refreshSpend(); // HUD 사용량 게이지 주석 처리로 비활성
     void gitBranch(core.ctx.cwd).then(setBranch);
     void loadInputHistory(core.ctx.cwd).then((h) => (historyRef.current = h));
     // After the first frame; needed only once answers arrive (raw text until then; full screen redraws them).
@@ -688,7 +688,7 @@ export function TuiApp({
     setBusy(true);
     setStatus(label);
     setBusySince(Date.now());
-    refreshSpend(); // a new turn re-checks the gauges
+    // refreshSpend(); // a new turn re-checks the gauges — HUD 게이지 주석 처리로 비활성
     const controller = new AbortController();
     abortRef.current = controller;
     return controller;
@@ -844,7 +844,7 @@ export function TuiApp({
         const seconds = (Date.now() - started) / 1000;
         const after = core.config.notifyAfterSeconds;
         if (after > 0 && seconds >= after && !controller.signal.aborted) notify(`tessera-code: ${failed ? 'stopped with an error' : 'done'} (${Math.round(seconds)}s)`);
-        refreshSpend();
+        // refreshSpend(); // HUD 사용량 게이지 주석 처리로 비활성
         setBranch(await gitBranch(core.ctx.cwd)); // the agent may have switched branches
       }
       return discarded;
@@ -1212,32 +1212,33 @@ export function TuiApp({
 
   const ctxPct = Math.round((agent.contextTokens / agent.contextLimit) * 100);
   const where = tildePath(core.ctx.cwd);
-  // The Go server's own numbers win; the local estimate fills the windows it does not report.
-  const local = spend
-    ? {
-        fiveHour: (spend.fiveHour / GO_LIMITS.fiveHour) * 100,
-        week: (spend.week / GO_LIMITS.week) * 100,
-        month: (spend.month / GO_LIMITS.month) * 100,
-        fiveHourReset: spend.fiveHourReset,
-        weekReset: spend.weekReset,
-      }
-    : undefined;
-  const pcts = go || local
-    ? {
-        fiveHour: go?.fiveHour ?? local?.fiveHour,
-        week: go?.week ?? local?.week,
-        month: go?.month ?? local?.month,
-        fiveHourReset: go?.fiveHourReset ?? local?.fiveHourReset,
-        weekReset: go?.weekReset ?? local?.weekReset,
-        monthReset: go?.monthReset,
-      }
-    : undefined;
-  const bars: Array<{ label: string; percent: number; reset?: string }> = [];
-  if (pcts) {
-    if (pcts.fiveHour !== undefined) bars.push({ label: '5h', percent: pcts.fiveHour, reset: pcts.fiveHourReset !== undefined ? untilLabel(pcts.fiveHourReset - Date.now()) : undefined });
-    if (pcts.week !== undefined) bars.push({ label: 'wk', percent: pcts.week, reset: pcts.weekReset !== undefined ? untilLabel(pcts.weekReset - Date.now()) : undefined });
-    if (pcts.month !== undefined) bars.push({ label: 'mo', percent: pcts.month, reset: pcts.monthReset !== undefined ? untilLabel(pcts.monthReset - Date.now()) : undefined });
-  }
+  // HUD의 5h/wk/mo 사용량 게이지는 주석 처리됨.
+  // // The Go server's own numbers win; the local estimate fills the windows it does not report.
+  // const local = spend
+  //   ? {
+  //       fiveHour: (spend.fiveHour / GO_LIMITS.fiveHour) * 100,
+  //       week: (spend.week / GO_LIMITS.week) * 100,
+  //       month: (spend.month / GO_LIMITS.month) * 100,
+  //       fiveHourReset: spend.fiveHourReset,
+  //       weekReset: spend.weekReset,
+  //     }
+  //   : undefined;
+  // const pcts = go || local
+  //   ? {
+  //       fiveHour: go?.fiveHour ?? local?.fiveHour,
+  //       week: go?.week ?? local?.week,
+  //       month: go?.month ?? local?.month,
+  //       fiveHourReset: go?.fiveHourReset ?? local?.fiveHourReset,
+  //       weekReset: go?.weekReset ?? local?.weekReset,
+  //       monthReset: go?.monthReset,
+  //     }
+  //   : undefined;
+  // const bars: Array<{ label: string; percent: number; reset?: string }> = [];
+  // if (pcts) {
+  //   if (pcts.fiveHour !== undefined) bars.push({ label: '5h', percent: pcts.fiveHour, reset: pcts.fiveHourReset !== undefined ? untilLabel(pcts.fiveHourReset - Date.now()) : undefined });
+  //   if (pcts.week !== undefined) bars.push({ label: 'wk', percent: pcts.week, reset: pcts.weekReset !== undefined ? untilLabel(pcts.weekReset - Date.now()) : undefined });
+  //   if (pcts.month !== undefined) bars.push({ label: 'mo', percent: pcts.month, reset: pcts.monthReset !== undefined ? untilLabel(pcts.monthReset - Date.now()) : undefined });
+  // }
   // Gauges only: the session's own spend is in /cost; the details of both are in /context and /cost.
   const ctxLimit = `(${formatTokens(agent.contextLimit)})`;
   const shellMode = input.startsWith('!');
@@ -1635,7 +1636,7 @@ export function TuiApp({
             {update ? <Text color="yellow">{` · ↑ ${update} (tessera-code update)`}</Text> : null}
           </Text>
         </Box>
-        {/* The Go spend gauges get their own last line, right-aligned; context stays on the path line. */}
+        {/* HUD의 5h/wk/mo 사용량 게이지 라인은 주석 처리됨(context bar는 경로 라인에 유지).
         <Box paddingX={1} justifyContent="flex-end">
           <Text wrap="truncate">
             {bars.map((b, i) => (
@@ -1646,6 +1647,7 @@ export function TuiApp({
             ))}
           </Text>
         </Box>
+        */}
       </Box>
   );
   if (mouse) {

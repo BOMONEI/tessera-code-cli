@@ -227,6 +227,7 @@ describe('/login and /forget', () => {
     expect(config.providers.anthropic?.oauth?.accessToken).toBe('tok-123');
     expect(r.choose?.title).toContain('Anthropic');
     expect(r.choose?.options.map((o) => o.label)).toEqual(['anthropic/claude-test']);
+    expect(r.choose?.options[0]!.hint).toContain('Anthropic (Claude)');
     expect(invalidated).toEqual(['x']); // the cached clients must drop the old key
   });
 

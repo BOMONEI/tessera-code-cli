@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.44 — 2026-12-31
+
+### Changed
+- **Startup card and mark refreshed.** The banner now draws the app's four-tile TesseraMark (the terminal icon and
+  regenerated icon/thumbnail assets follow it); cwd and model lines were removed since the HUD already shows them,
+  and the HUD's 5h/wk/mo spend gauges are disabled. README/CLI wording no longer frames tessera-code as OpenCode Go
+  only.
+- **The model picker lists only registered providers' models.** Bare `/model`, argument completion, and the picker
+  shown after `/auth` or `/login` now include OpenCode Go models only when a Go key is set, and other providers only
+  with a config/env key or a configured local/custom entry; stale models of removed providers are hidden. Every
+  model row also names its provider.
+
 ## 0.8.43 — 2026-12-31
 
 ### Fixed

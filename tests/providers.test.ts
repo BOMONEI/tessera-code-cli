@@ -224,6 +224,72 @@ describe('requests to another provider', () => {
   });
 });
 
+describe('model picker (registered providers only)', () => {
+  const model = (id: string, provider?: string) => ({
+    id,
+    ...(provider ? { provider } : {}),
+    name: id,
+    format: 'chat' as const,
+    context: 100_000,
+    output: 4_000,
+    reasoning: false,
+    cost: { input: 0, output: 0, cacheRead: 0 },
+  });
+  function pickerApp(opts: { catalog: ReturnType<typeof model>[]; providers?: Record<string, object>; goKey?: string; modelId?: string }) {
+    return {
+      ctx: { cwd: mkdtempSync(join(tmpdir(), 'tessera-pick-')) },
+      listSkills: async () => [],
+      config: { providers: opts.providers ?? {} },
+      catalog: opts.catalog,
+      agent: { apiKey: opts.goKey ?? '', model: { id: opts.modelId ?? 'mimo-v2.6-flash' } },
+      get apiKeySource() {
+        return opts.goKey ? '~/.tessera-code/config.json' : '';
+      },
+      setModel: async () => {},
+    } as never;
+  }
+
+  it('shows only models of providers registered now and names each model\'s provider', async () => {
+    setProviderSettings({ openai: { apiKey: 'sk-test' } });
+    const app = pickerApp({
+      catalog: [model('mimo-v2.6-flash'), model('openai/gpt-5', 'openai'), model('anthropic/claude', 'anthropic'), model('lmstudio/local', 'lmstudio'), model('gone/old', 'gone')],
+      providers: { openai: { apiKey: 'sk-test' } },
+    });
+    const r = await runCommand(app, '/model');
+    expect(r.choose?.options.map((o) => o.label)).toEqual(['openai/gpt-5']); // no unregistered/deleted providers, no Go without its key
+    expect(r.choose?.options[0]!.hint).toContain('OpenAI');
+  });
+
+  it('adds OpenCode Go models once the Go key is set, tagged OpenCode Go', async () => {
+    setProviderSettings({ openai: { apiKey: 'sk-test' } });
+    const app = pickerApp({
+      catalog: [model('mimo-v2.6-flash'), model('openai/gpt-5', 'openai')],
+      providers: { openai: { apiKey: 'sk-test' } },
+      goKey: 'go-key',
+    });
+    const r = await runCommand(app, '/model');
+    const go = r.choose?.options.find((o) => o.label === 'mimo-v2.6-flash');
+    expect(go).toBeDefined();
+    expect(go!.hint).toContain('OpenCode Go');
+    expect(r.choose?.options.find((o) => o.label === 'openai/gpt-5')!.hint).toContain('OpenAI');
+  });
+
+  it('hides a custom provider\'s stale models once it is removed from the config, and shows them again when registered', async () => {
+    const catalog = [model('openai/gpt-5', 'openai'), model('tessera/mimo', 'tessera')];
+    setProviderSettings({ openai: { apiKey: 'sk-test' } });
+    const removed = pickerApp({ catalog, providers: { openai: { apiKey: 'sk-test' } } });
+    expect((await runCommand(removed, '/model')).choose?.options.map((o) => o.label)).toEqual(['openai/gpt-5']);
+    setProviderSettings({ openai: { apiKey: 'sk-test' }, tessera: { apiKey: 'tk-x', baseURL: 'https://gw.example/api/llm', models: ['mimo'] } });
+    const registered = pickerApp({
+      catalog,
+      providers: { openai: { apiKey: 'sk-test' }, tessera: { apiKey: 'tk-x', baseURL: 'https://gw.example/api/llm', models: ['mimo'] } },
+    });
+    const r = await runCommand(registered, '/model');
+    expect(r.choose?.options.map((o) => o.label)).toContain('tessera/mimo');
+    expect(r.choose?.options.find((o) => o.label === 'tessera/mimo')!.hint).toContain('tessera');
+  });
+});
+
 describe('/auth <provider> <key>', () => {
   it('saves the key under "providers" in config.json and masks it on screen', async () => {
     rmSync(GLOBAL_CONFIG, { force: true });
