@@ -39,7 +39,7 @@ fix(scope): one-line subject
 
 Body: what and why, wrapped at ~72 columns.
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+Co-Authored-By: qwen4-35b-a3b <qwen4-35b-a3b@bomonei>"
 git add package.json package-lock.json CHANGELOG.md && git commit -m "release: X.Y.Z"
 ```
 
@@ -47,7 +47,7 @@ Conventions:
 - `type(scope): subject` — `fix`, `feat`, `refactor`, `chore`, `release`. Scope is the area (`tui`, `mcp`,
   `local`, `perf`, `remote`…).
 - Body in English, imperative-past mixed is fine, explains *why* and lists the user-visible behavior change.
-- Always end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (release commits do not need it).
+- Always end with `Co-Authored-By: qwen4-35b-a3b <qwen4-35b-a3b@bomonei>` (release commits do not need it).
 
 ## 4. Push (private) + tag
 
@@ -76,7 +76,7 @@ append-only — this is what keeps the public repo's diff between releases exact
 # PARENT = the previous snapshot's sha (the chain's tail; see the table below)
 SNAP=$(git commit-tree 'main^{tree}' -p <PARENT> -m "release: X.Y.Z
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")
+Co-Authored-By: qwen4-35b-a3b <qwen4-35b-a3b@bomonei>")
 
 TOKEN=$(security find-internet-password -s github.com -g 2>&1 | grep 'password:' | sed 's/.*"\(.*\)"/\1/')
 git push https://x-access-token:$TOKEN@github.com/BOMONEI/tessera-code-cli.git $SNAP:refs/heads/main
@@ -119,7 +119,8 @@ Then poll the public repo's Actions the same way (`BOMONEI/tessera-code-cli`, sh
 | 0.8.33 | 7e75f3704a7891d9308361555533d053349f2ccd |
 | 0.8.34 | a58c9ebad6b22b7ea581682d938e4d232b3c7228 |
 | 0.8.35 | a738c14e13145366ca5b691bc1395aa3fc7a284c |
-| 0.8.36 | 912ab9181ea244cd19a4bf68773db8e596dc118b (current tail) |
+| 0.8.36 | 912ab9181ea244cd19a4bf68773db8e596dc118b |
+| 0.8.37 | b39fc2aea33d8ddd963c46e010ca57594350507f (current tail) |
 
 ⚠ The local tag `vX.Y.Z` is re-pointed onto the snapshot commit in this step (it now lives on both repos at
 different commits). The private repo's tag still points at the private release commit — that is fine.

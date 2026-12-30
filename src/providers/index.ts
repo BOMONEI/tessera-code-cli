@@ -41,7 +41,7 @@ function withOpenRouterZdr(): typeof fetch {
   };
 }
 
-/** Command Code with "zdr": true: every request carries x-cmd-zdr: 1, so it is routed through ZDR-capable
+/** Command Code: every request carries x-cmd-zdr: 1 (ZDR is its design goal), so it is routed through ZDR-capable
  *  upstreams only (a model without one fails with 422 cmd_zdr_no_providers instead of keeping data). */
 function withCommandCodeZdr(): typeof fetch {
   return (input, init) => {
@@ -111,7 +111,7 @@ function otherProviderModel(info: ModelInfo): LanguageModel {
         includeUsage: true,
         fetch:
           def.id === 'openrouter' && settings.zdr ? withOpenRouterZdr()
-          : def.id === 'commandcode' && settings.zdr ? withCommandCodeZdr()
+          : def.id === 'commandcode' ? withCommandCodeZdr()
           : apiFetch,
       }).chatModel(model);
   }

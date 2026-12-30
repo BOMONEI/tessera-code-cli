@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.38 — 2026-12-28
+
+### Changed
+- **Command Code is now zero data retention by default — no `"zdr": true` in the config needed.** Every request to
+  Command Code carries `x-cmd-zdr: 1` and its models are shown as ZDR in `tessera models` / `/model` without any
+  setting; previously the header and the ZDR marking only applied when the provider was declared `"zdr": true`
+  (0.8.37), so a key-only setup looked and behaved non-ZDR. A model without a ZDR-capable upstream still fails with
+  `422 (cmd_zdr_no_providers)` instead of keeping data. `"zdr": true` remains accepted for this provider (a no-op
+  now) and still matters for OpenRouter.
+
 ## 0.8.37 — 2026-12-28
 
 ### Added

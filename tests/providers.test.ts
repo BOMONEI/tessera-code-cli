@@ -39,9 +39,10 @@ describe('model ids and keys', () => {
     expect(providerKey('openai', { OPENAI_API_KEY: 'sk-env' })).toEqual({ key: 'sk-config', source: 'config.json' });
   });
 
-  it('local servers and providers declared "zdr" count as zero data retention', () => {
+  it('local servers, Command Code and providers declared "zdr" count as zero data retention', () => {
     expect(providerIsZdr('ollama')).toBe(true);
     expect(providerIsZdr('openai')).toBe(false);
+    expect(providerIsZdr('commandcode')).toBe(true); // ZDR by design, no config needed
     setProviderSettings({ openai: { zdr: true } });
     expect(providerIsZdr('openai')).toBe(true);
     expect(availableProviders({}).map((p) => p.id)).toEqual(['ollama', 'lmstudio']);
@@ -191,7 +192,7 @@ describe('requests to another provider', () => {
     expect(req.body.provider).toEqual({ zdr: true, data_collection: 'deny' });
   });
 
-  it('Command Code with "zdr" sends x-cmd-zdr: 1 on every request; without it, no header', async () => {
+  it('Command Code sends x-cmd-zdr: 1 on every request, with or without "zdr" in the config', async () => {
     setProviderSettings({ commandcode: { apiKey: 'cmd-key', baseURL: base, zdr: true } });
     const model = createModel(findModel([], 'commandcode/deepseek-v4-flash'), { apiKey: 'go-key', sessionId: 's' });
     expect((await generateText({ model, prompt: 'hi' })).text).toBe('hello');
@@ -201,7 +202,7 @@ describe('requests to another provider', () => {
     setProviderSettings({ commandcode: { apiKey: 'cmd-key', baseURL: base } });
     const plain = createModel(findModel([], 'commandcode/deepseek-v4-flash'), { apiKey: 'go-key', sessionId: 's' });
     expect((await generateText({ model: plain, prompt: 'hi' })).text).toBe('hello');
-    expect(seen.at(-1)!.zdr).toBeUndefined();
+    expect(seen.at(-1)!.zdr).toBe('1');
   });
 
   it('local servers need no key, and their models are listed from the server', async () => {

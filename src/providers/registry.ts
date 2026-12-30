@@ -6,9 +6,10 @@
  * "providers": { "<id>": { "apiKey": … } } in ~/.tessera-code/config.json (/auth <provider> <key>) or the provider's
  * usual environment variable.
  *
- * Data retention: OpenCode Go models are limited to the zero-data-retention list. Other providers keep or may keep
- * prompts under their own terms, so their models are marked non-ZDR (with a warning) unless they run locally or the
- * config says `"zdr": true` (for an account with a ZDR agreement; for OpenRouter it also asks for ZDR endpoints only).
+ * Data retention: OpenCode Go models are limited to the zero-data-retention list. Command Code is ZDR by design
+ * (x-cmd-zdr on every request) and local servers keep nothing on the machine; other providers keep or may keep
+ * prompts under their own terms, so their models are marked non-ZDR (with a warning) unless the config says
+ * `"zdr": true` (for an account with a ZDR agreement; for OpenRouter it also asks for ZDR endpoints only).
  */
 export type Protocol = 'openai' | 'anthropic' | 'chat';
 
@@ -135,9 +136,9 @@ export function providerKey(id: string, env: NodeJS.ProcessEnv = process.env): {
   return undefined;
 }
 
-/** Whether a provider's models count as zero data retention (local, or declared in the config). */
+/** Whether a provider's models count as zero data retention: local, Command Code (ZDR by design), or declared in the config. */
 export function providerIsZdr(id: string): boolean {
-  return Boolean(providerDef(id)?.local || providerSettings(id).zdr);
+  return Boolean(providerDef(id)?.local || id === 'commandcode' || providerSettings(id).zdr);
 }
 
 /** Providers that can be used now: a key is set (config or env), or it runs locally. */
