@@ -1,6 +1,6 @@
 {
   "name": "tessera-code",
-  "version": "0.8.45",
+  "version": "0.8.46",
   "description": "Fast, precise coding agent for your terminal",
   "scripts": {
     "dev": "tsx --tsconfig tsconfig.json src/cli.ts",

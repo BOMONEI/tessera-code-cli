@@ -3,14 +3,17 @@
  * blue → indigo → violet → pink gradients, the bottom-right tile tilted 8°. One geometry drives the terminal icon
  * (half-block characters, two pixels per cell) and the SVG/PNG assets (scripts/gen-assets.ts).
  *
- * Terminal pixel map: 14×14, four rounded 6×6 tiles with a 2-pixel grout gap. Each tile is a linear gradient
- * (from → to in tile-local uv space, two colors).
+ * Terminal pixel map: 22×22, four rounded 10×10 tiles with a 2-pixel grout gap. Each tile is a linear gradient
+ * (from → to in tile-local uv space, two colors). Pixels are supersampled and edge coverage is blended toward the
+ * app's dark background so the rounded corners stay smooth in the terminal instead of stair-stepping.
  */
-const GRID = 14;
-const TILE = 6;
+const GRID = 22;
+const TILE = 10;
 const GAP = 2;
 const FAR = TILE + GAP;
-const RADIUS = 1.8;
+const RADIUS = 3.5;
+const SUBSAMPLES = 6;
+const DARK_BG = '#0f1014';
 
 interface Tile {
   char: string;
@@ -46,10 +49,10 @@ function mix(a: string, b: string, t: number): string {
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
-/** The pixel's local position inside `tile` (0..TILE) when its center falls in the rounded tile, else undefined. */
+/** The point's local position inside `tile` (0..TILE) when it falls in the rounded tile, else undefined. */
 function tileLocal(tile: Tile, px: number, py: number): [number, number] | undefined {
-  let x = px + 0.5 - tile.x;
-  let y = py + 0.5 - tile.y;
+  let x = px - tile.x;
+  let y = py - tile.y;
   if (tile.rotate) {
     const c = TILE / 2;
     const a = (tile.rotate * Math.PI) / 180;
@@ -74,6 +77,30 @@ function gradientAt(tile: Tile, lx: number, ly: number): string {
   return mix(tile.colors[0], tile.colors[1], t);
 }
 
+/** Supersampled color of one pixel: coverage blends the gradient with the dark background for smooth corners. */
+function samplePixel(x: number, y: number): { char: string; color?: string } {
+  let best: { tile: Tile; count: number; lx: number; ly: number } | undefined;
+  for (const tile of TILES) {
+    let count = 0;
+    let lx = 0;
+    let ly = 0;
+    for (let sy = 0; sy < SUBSAMPLES; sy++) {
+      for (let sx = 0; sx < SUBSAMPLES; sx++) {
+        const hit = tileLocal(tile, x + (sx + 0.5) / SUBSAMPLES, y + (sy + 0.5) / SUBSAMPLES);
+        if (!hit) continue;
+        count++;
+        lx += hit[0];
+        ly += hit[1];
+      }
+    }
+    if (count > (best?.count ?? 0)) best = { tile, count, lx: lx / count, ly: ly / count };
+  }
+  if (!best) return { char: '.' };
+  const alpha = best.count / (SUBSAMPLES * SUBSAMPLES);
+  const color = gradientAt(best.tile, best.lx, best.ly);
+  return { char: best.tile.char, color: alpha >= 1 ? color : mix(DARK_BG, color, alpha) };
+}
+
 /** Pixel map of the mark: tile letters (a-d) and '.' for transparent — kept as rows for reference/tests. */
 export const ICON_MAP: string[] = [];
 const PIXEL_COLORS: Array<Array<string | undefined>> = [];
@@ -81,9 +108,9 @@ for (let y = 0; y < GRID; y++) {
   let row = '';
   const colors: Array<string | undefined> = [];
   for (let x = 0; x < GRID; x++) {
-    const hit = TILES.map((tile) => ({ tile, local: tileLocal(tile, x, y) })).find((h) => h.local);
-    row += hit ? hit.tile.char : '.';
-    colors.push(hit ? gradientAt(hit.tile, hit.local![0], hit.local![1]) : undefined);
+    const pixel = samplePixel(x, y);
+    row += pixel.char;
+    colors.push(pixel.color);
   }
   ICON_MAP.push(row);
   PIXEL_COLORS.push(colors);

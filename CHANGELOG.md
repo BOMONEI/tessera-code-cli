@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.46 — 2026-12-31
+
+### Changed
+- **The startup card mark is cleaner in the terminal.** The icon switched from a 14×14 grid of 6-pixel tiles to a 22×22
+  half-block canvas with 10×10 rounded tiles, 6×6 supersampling, and edge pixels blended toward the dark card
+  background — the rounded corners and the 8°-tilted bottom-right tile now match the app's TesseraMark much more
+  closely, with the same four tile gradients.
+
 ## 0.8.45 — 2026-12-31
 
 ### Added
