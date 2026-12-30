@@ -253,7 +253,10 @@ export function markThinkingOnly(id: string): void {
 /** The error a thinking-only model gives when asked to turn reasoning off. */
 export function isThinkingOnlyError(e: unknown): boolean {
   const text = [(e as { message?: string })?.message, (e as { responseBody?: string })?.responseBody].filter(Boolean).join(' ');
-  return /thinking-only|disabling thinking|reasoning_effort\s*=?\s*'?none'?[^.]*not supported/i.test(text);
+  if (/thinking-only|disabling thinking|reasoning_effort\s*=?\s*'?none'?[^.]*not supported/i.test(text)) return true;
+  // 일부 상류(Command Code 등)는 reasoning_effort를 "off|low|medium|high|xhigh|max" 메뉴로만 받고 'none'을
+  // 이런 검증 에러(400)로 거부한다 — 이 경우도 "reasoning 끄기 불가"로 학습해 low로 1회 폴백한다.
+  return /Invalid option: expected one of/i.test(text) && /"(off|low)"/.test(text);
 }
 
 /**

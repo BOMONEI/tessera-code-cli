@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.43 — 2026-12-31
+
+### Fixed
+- **/compact works again on providers whose reasoning_effort menu has no "none".** Command Code–style upstreams only
+  accept `off|low|medium|high|xhigh|max` and reject `reasoning_effort: "none"` (sent by /compact, titles and Ctrl+T)
+  with a 400 `Invalid option: expected one of …`. The thinking-only fallback now recognizes that error too: the
+  model is remembered and the call is retried once with `low`, so /compact finishes in the TUI and from the app.
+
 ## 0.8.42 — 2026-12-31
 
 ### Fixed

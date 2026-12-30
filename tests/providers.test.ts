@@ -292,6 +292,40 @@ describe('thinking-only models', () => {
     expect(efforts).toEqual(['none', 'low', 'low']);
   });
 
+  it('a provider rejecting "none" with an off..max option menu also falls back to "low" (invalid option)', async () => {
+    // Command Code 류 상류: reasoning_effort 메뉴가 "off".."max"라 'none'을 zod 검증 에러(400)로 거부한다
+    const original = server.listeners('request')[0] as unknown as (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void;
+    server.removeAllListeners('request');
+    server.on('request', (req, res) => {
+      let raw = '';
+      req.on('data', (d) => (raw += d));
+      req.on('end', () => {
+        const body = JSON.parse(raw) as { model: string; reasoning_effort?: string };
+        efforts.push(body.reasoning_effort);
+        if (body.reasoning_effort === 'none') {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: { message: 'Invalid option: expected one of "off"|"low"|"medium"|"high"|"xhigh"|"max"' } }));
+          return;
+        }
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ id: 'x', object: 'chat.completion', created: 0, model: body.model, choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+      });
+    });
+    try {
+      setProviderSettings({ ollama: { baseURL: base } });
+      efforts.length = 0;
+      const model = createModel(thinker('menu-thinker'), { apiKey: '', sessionId: 's' });
+      expect((await generateText({ model, prompt: 'hi', reasoning: 'none', maxRetries: 0 })).text).toBe('ok');
+      expect(efforts).toEqual(['none', 'low']);
+      // 학습: 다음 호출은 곧장 low
+      await generateText({ model, prompt: 'hi', reasoning: 'none', maxRetries: 0 });
+      expect(efforts).toEqual(['none', 'low', 'low']);
+    } finally {
+      server.removeAllListeners('request');
+      server.on('request', original as never);
+    }
+  });
+
   it('other models still get "none", and other errors are not retried', async () => {
     setProviderSettings({ ollama: { baseURL: base } });
     efforts.length = 0;
