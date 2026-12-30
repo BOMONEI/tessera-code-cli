@@ -123,7 +123,8 @@ Then poll the public repo's Actions the same way (`BOMONEI/tessera-code-cli`, sh
 | 0.8.37 | b39fc2aea33d8ddd963c46e010ca57594350507f |
 | 0.8.38 | 895cfd1b502e2935d29b5e25200d34f1305b8f00 |
 | 0.8.39 | 2ed5cd90f675468482149e544edde3d069defb5e |
-| 0.8.40 | 123a00290edbf6024353dd5f286322f99a7b69da (current tail) |
+| 0.8.40 | 123a00290edbf6024353dd5f286322f99a7b69da |
+| 0.8.41 | 32c6d671756a7357159da14cc6938043f50a6090 (current tail) |
 
 ⚠ The local tag `vX.Y.Z` is re-pointed onto the snapshot commit in this step (it now lives on both repos at
 different commits). The private repo's tag still points at the private release commit — that is fine.

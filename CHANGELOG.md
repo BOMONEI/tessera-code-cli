@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.42 — 2026-12-31
+
+### Fixed
+- **The Compact button now works for sessions opened from the app.** Those are TUI sessions proxied through the
+  daemon; they had no compact path, so POST /api/sessions/:id/compact failed with 400. The TUI live-control socket
+  now accepts a compact request that runs the same code as the TUI's `/compact` command (summary + store sync), and
+  the daemon relays it.
+
 ## 0.8.41 — 2026-12-31
 
 ### Fixed

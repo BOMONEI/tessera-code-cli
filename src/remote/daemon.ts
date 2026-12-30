@@ -194,6 +194,13 @@ export class TuiProxy {
     if (e) void tuiRequest(e, 'POST', `/api/sessions/${this.id}/interrupt`).catch(() => {});
   }
 
+  /** 원격 Compact — TUI 프로세스에게 /compact 실행을 맡긴다 (TUI의 /compact 커맨드와 동일 경로). */
+  async compact(): Promise<unknown> {
+    const e = this.entry();
+    if (!e) throw new Error('the TUI is gone');
+    return tuiRequest(e, 'POST', `/api/sessions/${this.id}/compact`);
+  }
+
   answer(id: string, decision: Decision): boolean {
     void id; void decision;
     return false; // v1: TUI 권한 프롬프트는 TUI 화면에서만 답한다

@@ -269,6 +269,15 @@ export function startLiveControl(app: App): void {
       for (const s of [...subscribers]) if (!s.destroyed) s.write(line); else subscribers.delete(s);
       return { ok: true };
     }
+    if (method === 'POST' && /^\/api\/sessions\/[\w-]+\/compact$/.test(p)) {
+      // 원격 Compact: TUI의 /compact 슬래시 커맨드와 같은 경로(요약 + store sync + 결과 줄)를 실행한다.
+      // (이전에는 TUI 세션에 compact가 없어 앱의 Compact 버튼이 400으로 실패했다 — 원격 세션은 TUI 세션이다.)
+      const id = p.split('/')[3] ?? '';
+      if (String(app.agent.sessionId) !== id) throw { status: 404, message: 'No such TUI session' } as { status: number; message: string };
+      const { runCommand } = await import('../commands.js');
+      const r = await runCommand(app, '/compact');
+      return { output: r?.output ?? '' };
+    }
     const m = /^\/api\/sessions\/([\w-]+)\/(send|interrupt)$/.exec(p);
     if (!m) throw { status: 404, message: 'Not found' } as { status: number; message: string };
     if (String(app.agent.sessionId) !== m[1]) throw { status: 404, message: 'No such TUI session' } as { status: number; message: string };
