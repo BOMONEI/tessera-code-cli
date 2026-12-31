@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.47 — 2026-12-31
+
+### Changed
+- **The startup card is borderless with an ANSI Shadow lockup.** The rounded box around the startup card is gone; the
+  hero now draws `TESSERA` and `CODE` in six-row ANSI Shadow block letters colored along the brand gradient
+  (blue → violet → pink) instead of the boxed tile-and-text row. Terminal width adapts in four tiers: at 88+ columns
+  the mark sits beside the wordmark, at 62–87 the wordmark is centered alone, at 58–61 the mark returns beside a
+  gradient `tessera-code` lockup, and below that the text-only lockup is centered. Key hints wrap evenly without a
+  trailing separator or orphaned last line, and the `Try:` examples line is shown only when it fits (74+ columns).
+- **The startup mark tiles are squarer.** The four tiles are now 9×9 on a 24×24 canvas with a 2-pixel grout gap and
+  outer margin, a subtle 1.2-pixel corner radius instead of 3.5, and 8×8 supersampling; the bottom-right tile stays
+  tilted 8° and is no longer clipped by the edge.
+
 ## 0.8.46 — 2026-12-31
 
 ### Changed

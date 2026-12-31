@@ -3,16 +3,18 @@
  * blue → indigo → violet → pink gradients, the bottom-right tile tilted 8°. One geometry drives the terminal icon
  * (half-block characters, two pixels per cell) and the SVG/PNG assets (scripts/gen-assets.ts).
  *
- * Terminal pixel map: 22×22, four rounded 10×10 tiles with a 2-pixel grout gap. Each tile is a linear gradient
- * (from → to in tile-local uv space, two colors). Pixels are supersampled and edge coverage is blended toward the
- * app's dark background so the rounded corners stay smooth in the terminal instead of stair-stepping.
+ * Terminal pixel map: 24×24, four 9×9 tiles (subtle 1.2-pixel corner radius) with a 2-pixel grout gap and 2-pixel
+ * outer margin; the bottom-right tile is tilted 8° and fits inside the margin without clipping. Each tile is a linear
+ * gradient (from → to in tile-local uv space, two colors). Pixels are supersampled and partial coverage is blended
+ * toward the app's dark background so the tilted tile stays smooth in the terminal instead of stair-stepping.
  */
-const GRID = 22;
-const TILE = 10;
+const GRID = 24;
+const TILE = 9;
 const GAP = 2;
-const FAR = TILE + GAP;
-const RADIUS = 3.5;
-const SUBSAMPLES = 6;
+const MARGIN = 2;
+const FAR = MARGIN + TILE + GAP;
+const RADIUS = 1.2;
+const SUBSAMPLES = 8;
 const DARK_BG = '#0f1014';
 
 interface Tile {
@@ -29,9 +31,9 @@ interface Tile {
 }
 
 const TILES: Tile[] = [
-  { char: 'a', x: 0, y: 0, from: [0, 0], to: [1, 1], colors: ['#6b8afd', '#4a52f0'] },
-  { char: 'b', x: FAR, y: 0, from: [1, 0], to: [0, 1], colors: ['#a06bfd', '#6b8afd'] },
-  { char: 'c', x: 0, y: FAR, from: [0, 1], to: [1, 0], colors: ['#8f7bff', '#c47bff'] },
+  { char: 'a', x: MARGIN, y: MARGIN, from: [0, 0], to: [1, 1], colors: ['#6b8afd', '#4a52f0'] },
+  { char: 'b', x: FAR, y: MARGIN, from: [1, 0], to: [0, 1], colors: ['#a06bfd', '#6b8afd'] },
+  { char: 'c', x: MARGIN, y: FAR, from: [0, 1], to: [1, 0], colors: ['#8f7bff', '#c47bff'] },
   { char: 'd', x: FAR, y: FAR, rotate: 8, from: [1, 1], to: [0, 0], colors: ['#c47bff', '#ff8fa8'] },
 ];
 

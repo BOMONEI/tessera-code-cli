@@ -77,7 +77,7 @@ export function HistoryView({
   const foldHint = clickable && expanded ? <Text dimColor italic> (click to fold)</Text> : null;
   switch (item.kind) {
     case 'banner':
-      return <WelcomeCard info={item.card} />;
+      return <WelcomeCard info={item.card} width={width} />;
     case 'user': {
       const shell = item.text.startsWith('!');
       return (
@@ -331,44 +331,261 @@ export function middleEllipsis(text: string, max: number): string {
   return `${head.join('')}…${tail.join('')}`;
 }
 
-/** Startup card ("thumbnail"): mark plus name, version and key hints. Path and model live in the HUD. */
-export function WelcomeCard({ info }: { info: WelcomeInfo }) {
-  const columns = process.stdout.columns ?? 80;
-  const wide = columns >= 64;
+/**
+ * Startup card ("thumbnail"): borderless hero — mark plus ANSI Shadow wordmark on wide terminals, ink + gradient
+ * name when narrow. Path and model live in the HUD.
+ *
+ * Roles: truecolor brand gradient (blue → violet → pink), ANSI Shadow figlet wordmark rows, and the hint/footer
+ * lines. Responsive tiers by terminal width:
+ *   >= 88: mark + TESSERA/CODE wordmark side by side
+ *   >= 62: TESSERA/CODE wordmark only, centred (mark doesn't fit beside it)
+ *   >= 58: mark + gradient name/tagline/version
+ *   <  58: gradient name/tagline/version centred, no mark
+ */
+const WELCOME_TESSERA = [
+  '████████╗███████╗███████╗███████╗███████╗██████╗  █████╗',
+  '╚══██╔══╝██╔════╝██╔════╝██╔════╝██╔════╝██╔══██╗██╔══██╗',
+  '   ██║   █████╗  ███████╗███████╗█████╗  ██████╔╝███████║',
+  '   ██║   ██╔══╝  ╚════██║╚════██║██╔══╝  ██╔══██╗██╔══██║',
+  '   ██║   ███████╗███████║███████║███████╗██║  ██║██║  ██║',
+  '   ╚═╝   ╚══════╝╚══════╝╚══════╝╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝',
+];
+const WELCOME_CODE = [
+  ' ██████╗ ██████╗ ██████╗ ███████╗',
+  '██╔════╝██╔═══██╗██╔══██╗██╔════╝',
+  '██║     ██║   ██║██║  ██║█████╗',
+  '██║     ██║   ██║██║  ██║██╔══╝',
+  '╚██████╗╚██████╔╝██████╔╝███████╗',
+  ' ╚═════╝ ╚═════╝ ╚═════╝ ╚══════╝',
+];
+const WELCOME_ART_W = 57;
+
+const BRAND_RGB: Array<[number, number, number]> = ['#6b8afd', '#b06cf6', '#ff8fa8'].map((hex) => {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+});
+
+/** Brand gradient color at t (0 → blue, 0.45 → violet, 1 → pink), as #rrggbb. */
+function brandGradient(t: number): string {
+  const clamped = Math.max(0, Math.min(1, t));
+  const stop = clamped < 0.45 ? 0 : 1;
+  const local = stop === 0 ? clamped / 0.45 : (clamped - 0.45) / 0.55;
+  const a = BRAND_RGB[stop]!;
+  const b = BRAND_RGB[stop + 1]!;
+  return `#${[0, 1, 2].map((i) => Math.round(a[i]! + (b[i]! - a[i]!) * local).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** One ANSI Shadow wordmark, colored cell-by-cell along the brand gradient (slight vertical shift). */
+function BrandArt({ lines, width }: { lines: readonly string[]; width: number }) {
+  const rows = lines.length;
   return (
-    <Box flexDirection="column">
-      <Box borderStyle="round" borderColor="#6366f1" paddingX={2} paddingY={0} gap={3}>
-        {wide ? <Icon /> : null}
-        <Box flexDirection="column" justifyContent="center">
-          <Text>
-            <Text bold color="#f8fafc">
-              tessera-code
-            </Text>
-          </Text>
-          <Text color="#a5b4fc">Fast, precise coding agent</Text>
-          <Text> </Text>
-          <Text>
-            <Text color="#64748b">version </Text>
-            <Text color="#facc15">{info.version}</Text>
-          </Text>
-        </Box>
-      </Box>
-      <Text color="#64748b">
-        {'  '}@ attach files · / commands · /command keys · ctrl+t thinking · shift+tab mode · esc interrupt
+    <Box flexDirection="column" width={width}>
+      {lines.map((line, y) => (
+        <Text key={y}>
+          {[...line.padEnd(width, ' ')].map((ch, x) =>
+            ch === ' ' ? (
+              <Text key={x}> </Text>
+            ) : (
+              <Text key={x} color={brandGradient((x / Math.max(1, width - 1)) * 0.8 + (y / Math.max(1, rows - 1)) * 0.2)}>
+                {ch}
+              </Text>
+            ),
+          )}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
+/** Gradient-colored bold "tessera-code" wordmark for compact tiers. */
+function GradientWord({ text }: { text: string }) {
+  const chars = [...text];
+  return (
+    <Text bold>
+      {chars.map((ch, i) => (
+        <Text key={i} color={brandGradient(i / Math.max(1, chars.length - 1))}>
+          {ch}
+        </Text>
+      ))}
+    </Text>
+  );
+}
+
+function WelcomeTagline({ version }: { version: string }) {
+  return (
+    <Text>
+      <Text color="#a5b4fc">Fast, precise coding agent</Text>
+      <Text color="#475569"> · </Text>
+      <Text color="#64748b">version </Text>
+      <Text color="#f472b6" bold>
+        {version}
       </Text>
+    </Text>
+  );
+}
+
+interface HintItem {
+  key: string;
+  color: string;
+  label: string;
+}
+
+const WELCOME_HINTS: HintItem[] = [
+  { key: '@', color: '#a78bfa', label: ' attach files' },
+  { key: '/', color: '#60a5fa', label: ' commands' },
+  { key: '/command', color: '#60a5fa', label: ' keys' },
+  { key: 'ctrl+t', color: '#f472b6', label: ' thinking' },
+  { key: 'shift+tab', color: '#c084fc', label: ' mode' },
+  { key: 'esc', color: '#fb7185', label: ' interrupt' },
+];
+
+/** Key hints wrapped to the terminal width; never leaves a trailing "· " or a single orphan line. */
+export function welcomeHintRows(width: number): HintItem[][] {
+  const budget = Math.max(1, width - 4); // paddingX 2 on both sides
+  const lines: HintItem[][] = [];
+  let line: HintItem[] = [];
+  let used = 0;
+  for (const item of WELCOME_HINTS) {
+    const itemWidth = stringWidth(item.key) + stringWidth(item.label);
+    const next = line.length ? used + 3 + itemWidth : itemWidth;
+    if (line.length && next > budget) {
+      lines.push(line);
+      line = [];
+      used = 0;
+    }
+    used = line.length ? used + 3 + itemWidth : itemWidth;
+    line.push(item);
+  }
+  if (line.length) lines.push(line);
+  const lineWidth = (items: HintItem[]) =>
+    items.reduce((sum, item) => sum + stringWidth(item.key) + stringWidth(item.label), 0) + Math.max(0, items.length - 1) * 3;
+  // Pull one item down from a longer previous line while the orphaned line stays within the budget
+  // (e.g. [3,2,1] → [2,2,2]) so narrow terminals don't end up with a lone hint.
+  for (let i = lines.length - 1; i > 0; i--) {
+    const prev = lines[i - 1]!;
+    const cur = lines[i]!;
+    if (cur.length > 1 || prev.length < 2) continue;
+    const moved = prev[prev.length - 1]!;
+    if (lineWidth([moved, ...cur]) > budget) continue;
+    prev.pop();
+    cur.unshift(moved);
+  }
+  return lines;
+}
+
+function WelcomeFooter({ info, width }: { info: WelcomeInfo; width: number }) {
+  const rows = welcomeHintRows(width);
+  return (
+    <Box flexDirection="column" paddingX={2}>
+      {rows.map((row, i) => (
+        <Text key={i}>
+          {row.map((item, j) => (
+            <Text key={j}>
+              {j > 0 ? <Text color="#475569"> · </Text> : null}
+              <Text color={item.color} bold>
+                {item.key}
+              </Text>
+              <Text color="#64748b">{item.label}</Text>
+            </Text>
+          ))}
+        </Text>
+      ))}
       {info.notes.map((n, i) => (
-        <Text key={i} color={n.startsWith('⚠') ? 'yellow' : '#64748b'}>
-          {'  '}
+        <Text key={`note-${i}`} color={n.startsWith('⚠') ? 'yellow' : '#64748b'}>
           {n}
         </Text>
       ))}
       {/* Brand-new session (no messages, hence no 'session:' note): one static hint line, examples slightly brighter. */}
-      {!info.notes.some((n) => n.startsWith('session:')) ? (
-        <Text dimColor wrap="truncate">
-          {'  '}Try: <Text color="#94a3b8">fix the failing test</Text> · <Text color="#94a3b8">explain this codebase</Text> ·{' '}
+      {width >= 74 && !info.notes.some((n) => n.startsWith('session:')) ? (
+        <Text>
+          <Text color="#475569">Try: </Text>
+          <Text color="#94a3b8">fix the failing test</Text>
+          <Text color="#475569"> · </Text>
+          <Text color="#94a3b8">explain this codebase</Text>
+          <Text color="#475569"> · </Text>
           <Text color="#94a3b8">/help for commands</Text>
         </Text>
       ) : null}
+    </Box>
+  );
+}
+
+export function WelcomeCard({ info, width = process.stdout.columns ?? 80 }: { info: WelcomeInfo; width?: number }) {
+  const columns = Math.max(20, width);
+
+  if (columns >= 88) {
+    // Wide: mark beside the full ANSI Shadow lockup (2 + 24 + 3 + 57 + 2 = 88).
+    return (
+      <Box flexDirection="column">
+        <Box flexDirection="row" gap={3} paddingX={2}>
+          <Icon />
+          <Box flexDirection="column" width={WELCOME_ART_W}>
+            <BrandArt lines={WELCOME_TESSERA} width={WELCOME_ART_W} />
+            <BrandArt lines={WELCOME_CODE} width={WELCOME_ART_W} />
+          </Box>
+        </Box>
+        <Box flexDirection="column" paddingX={2}>
+          <WelcomeTagline version={info.version} />
+        </Box>
+        <WelcomeFooter info={info} width={columns} />
+      </Box>
+    );
+  }
+
+  if (columns >= 62) {
+    // Medium: wordmark alone, centred (57 columns plus breathing room).
+    return (
+      <Box flexDirection="column">
+        <Box justifyContent="center">
+          <Box flexDirection="column" width={WELCOME_ART_W}>
+            <BrandArt lines={WELCOME_TESSERA} width={WELCOME_ART_W} />
+            <BrandArt lines={WELCOME_CODE} width={WELCOME_ART_W} />
+            <WelcomeTagline version={info.version} />
+          </Box>
+        </Box>
+        <WelcomeFooter info={info} width={columns} />
+      </Box>
+    );
+  }
+
+  if (columns >= 58) {
+    // Compact with mark: 2 + 24 + 3 + 27 (tagline) + 2 = 58.
+    return (
+      <Box flexDirection="column">
+        <Box flexDirection="row" gap={3} paddingX={2}>
+          <Icon />
+          <Box flexDirection="column" justifyContent="center">
+            <GradientWord text="tessera-code" />
+            <Text color="#a5b4fc">Fast, precise coding agent</Text>
+            <Text> </Text>
+            <Text>
+              <Text color="#64748b">version </Text>
+              <Text color="#f472b6" bold>
+                {info.version}
+              </Text>
+            </Text>
+          </Box>
+        </Box>
+        <WelcomeFooter info={info} width={columns} />
+      </Box>
+    );
+  }
+
+  // Very narrow: text-only lockup, centred.
+  return (
+    <Box flexDirection="column">
+      <Box flexDirection="column" alignItems="center" paddingX={2}>
+        <GradientWord text="tessera-code" />
+        {columns >= 31 ? <Text color="#a5b4fc">Fast, precise coding agent</Text> : null}
+        <Text> </Text>
+        <Text>
+          <Text color="#64748b">version </Text>
+          <Text color="#f472b6" bold>
+            {info.version}
+          </Text>
+        </Text>
+      </Box>
+      <WelcomeFooter info={info} width={columns} />
     </Box>
   );
 }
